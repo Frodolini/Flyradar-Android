@@ -120,10 +120,43 @@ class KiTest {
     }
 
     @Test
+    fun oppdelt_lyd_blir_sett_saman_rett() {
+        val alt = ByteArray(1001) { it.toByte() }
+        // Gjev 1, 2, 3 … byte om gongen, slik nettet kan gjere
+        val hakkete = object : java.io.InputStream() {
+            var pos = 0
+            var step = 0
+            override fun read(): Int = error("ikkje brukt")
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (pos >= alt.size) return -1
+                val n = minOf(++step % 7 + 1, len, alt.size - pos)
+                alt.copyInto(b, off, pos, pos + n)
+                pos += n
+                return n
+            }
+        }
+        val kopi = java.io.ByteArrayOutputStream()
+        val ut = java.io.ByteArrayOutputStream()
+        no.frodolini.flyradar.ki.readPcm(no.frodolini.flyradar.ki.TeeInputStream(hakkete, kopi)) { d, n ->
+            assertEquals(0, n % 2)
+            ut.write(d, 0, n)
+        }
+        org.junit.Assert.assertArrayEquals(alt.copyOf(1000), ut.toByteArray())
+        org.junit.Assert.assertArrayEquals(alt, kopi.toByteArray())
+    }
+
+    @Test
+    fun lydfart_frå_innhaldstypen() {
+        assertEquals(24000, OpenRouterClient.sampleRate("audio/pcm"))
+        assertEquals(48000, OpenRouterClient.sampleRate("audio/L16; rate=48000"))
+        assertEquals(24000, OpenRouterClient.sampleRate("audio/pcm;rate=0"))
+    }
+
+    @Test
     fun sender_rett_førespurnad_og_forklarer_feil_nøkkel() {
         var head = ""
         var body = ""
-        fun serve(status: String, reply: String, call: (OpenRouterClient) -> Unit) {
+        fun serve(status: String, reply: String, headers: String = "", call: (OpenRouterClient) -> Unit) {
             ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { srv ->
                 val t = thread {
                     srv.accept().use { s ->
@@ -134,10 +167,10 @@ class KiTest {
                         val n = Regex("(?i)content-length: (\\d+)").find(head)!!.groupValues[1].toInt()
                         body = String(inp.readNBytes(n))
                         val out = reply.toByteArray()
-                        s.getOutputStream().write("HTTP/1.1 $status\r\nContent-Length: ${out.size}\r\nConnection: close\r\n\r\n".toByteArray() + out)
+                        s.getOutputStream().write("HTTP/1.1 $status\r\nContent-Length: ${out.size}\r\n${headers}Connection: close\r\n\r\n".toByteArray() + out)
                     }
                 }
-                call(OpenRouterClient("http://127.0.0.1:${srv.localPort}/"))
+                call(OpenRouterClient("http://127.0.0.1:${srv.localPort}"))
                 t.join(5000)
             }
         }
@@ -153,6 +186,25 @@ class KiTest {
             val e = assertThrows(KiException::class.java) { it.ask("sk-or-hemmeleg", KiModel.SONNET, "s", "u") }
             assertTrue("Nøkkelen vart ikkje godteken" in e.message!!)
             assertFalse("sk-or-hemmeleg" in e.message!!)
+        }
+
+        serve("200 OK", "lydlyd", "Content-Type: audio/pcm;rate=16000\r\nX-Generation-Id: gen-1\r\n") {
+            it.speak("sk-or-test", "Charon", "Hei på deg").use { s ->
+                assertEquals("lydlyd", String(s.input.readBytes()))
+                assertEquals(16000, s.rate)
+                assertEquals("gen-1", s.generationId)
+            }
+        }
+        assertTrue("POST /audio/speech" in head)
+        val tale = JSONObject(body)
+        assertEquals("google/gemini-3.8-flash-tts", tale.getString("model"))
+        assertEquals("Charon", tale.getString("voice"))
+        assertEquals("pcm", tale.getString("response_format"))
+        assertTrue("nynorsk" in tale.getString("instructions"))
+
+        serve("402 Payment Required", "{}") {
+            val e = assertThrows(KiException::class.java) { it.speak("k", "Charon", "Hei") }
+            assertTrue("kreditt" in e.message!!)
         }
     }
 }

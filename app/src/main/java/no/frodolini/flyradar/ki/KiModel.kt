@@ -14,7 +14,11 @@ enum class KiModel(val id: String, val label: String, val hint: String) {
 data class KiState(
     val hasKey: Boolean = false,
     val model: KiModel = KiModel.SONNET,
+    val voice: KiVoice = KiVoice.CHARON,
     val panel: KiPanel? = null,
+    val speech: KiSpeech = KiSpeech.Idle,
+    /** Prisen for opplesinga. Kjem nokre sekund etter lyden. */
+    val voiceCostUsd: Double? = null,
 )
 
 /** Vindauget med svaret frå KI-en. */

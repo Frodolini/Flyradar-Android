@@ -26,6 +26,8 @@ class MainActivity : ComponentActivity() {
             onSaveKey = vm::saveKiKey,
             onRemoveKey = vm::removeKiKey,
             onModel = vm::setKiModel,
+            onVoice = vm::setKiVoice,
+            onSpeak = vm::toggleSpeech,
         )
     }
 

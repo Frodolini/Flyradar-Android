@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -40,7 +41,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import no.frodolini.flyradar.ki.KiAnswer
 import no.frodolini.flyradar.ki.KiModel
 import no.frodolini.flyradar.ki.KiPanel
+import no.frodolini.flyradar.ki.KiSpeech
 import no.frodolini.flyradar.ki.KiState
+import no.frodolini.flyradar.ki.KiVoice
 import no.frodolini.flyradar.ki.Speaker
 import java.util.Locale
 
@@ -54,11 +57,13 @@ class KiActions(
     val onSaveKey: (String) -> Unit = {},
     val onRemoveKey: () -> Unit = {},
     val onModel: (KiModel) -> Unit = {},
+    val onVoice: (KiVoice) -> Unit = {},
+    val onSpeak: () -> Unit = {},
 )
 
-/** Svaret frå KI-en, med knapp for å få det lese høgt. */
+/** Røysta i telefonen, berre laga når ho er vald. */
 @Composable
-fun KiAnswerDialog(panel: KiPanel, onDismiss: () -> Unit) {
+private fun rememberPhoneSpeaker(): Speaker {
     val context = LocalContext.current
     val speaker = remember { Speaker(context) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -68,17 +73,41 @@ fun KiAnswerDialog(panel: KiPanel, onDismiss: () -> Unit) {
         lifecycle.addObserver(obs)
         onDispose { lifecycle.removeObserver(obs); speaker.close() }
     }
+    return speaker
+}
+
+/** Svaret frå KI-en, med knapp for å få det lese høgt. */
+@Composable
+fun KiAnswerDialog(panel: KiPanel, ki: KiState, onSpeak: () -> Unit, onDismiss: () -> Unit) {
+    val phone = if (ki.voice == KiVoice.PHONE) rememberPhoneSpeaker() else null
     val answer = panel.answer
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = onDismiss) { Text("Lukk") } },
-        dismissButton = if (answer is KiAnswer.Done && speaker.ready) {
-            {
-                TextButton(onClick = { if (speaker.speaking) speaker.stop() else speaker.speak(answer.text) }) {
-                    Text(if (speaker.speaking) "Stopp" else "Les høgt")
+        dismissButton = when {
+            answer !is KiAnswer.Done -> null
+            phone == null -> {
+                {
+                    TextButton(onClick = onSpeak) {
+                        Text(
+                            when (ki.speech) {
+                                KiSpeech.Loading -> "Avbryt"
+                                KiSpeech.Playing -> "Stopp"
+                                else -> "Les høgt"
+                            }
+                        )
+                    }
                 }
             }
-        } else null,
+            phone.ready -> {
+                {
+                    TextButton(onClick = { if (phone.speaking) phone.stop() else phone.speak(answer.text) }) {
+                        Text(if (phone.speaking) "Stopp" else "Les høgt")
+                    }
+                }
+            }
+            else -> null
+        },
         title = { Text(panel.title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -91,9 +120,25 @@ fun KiAnswerDialog(panel: KiPanel, onDismiss: () -> Unit) {
                     is KiAnswer.Failed -> Text(answer.message, color = MaterialTheme.colorScheme.error)
                     is KiAnswer.Done -> {
                         SelectionContainer { Text(answer.text, style = MaterialTheme.typography.bodyLarge) }
+                        when (val s = ki.speech) {
+                            KiSpeech.Loading -> {
+                                Spacer(Modifier.height(8.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Hentar røyst …", style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                            is KiSpeech.Failed -> {
+                                Spacer(Modifier.height(8.dp))
+                                Text(s.message, color = MaterialTheme.colorScheme.error)
+                            }
+                            else -> {}
+                        }
                         Spacer(Modifier.height(12.dp))
                         Text(
                             listOfNotNull(answer.model.label, answer.costUsd?.let(::fmtUsd)).joinToString("  ·  ") +
+                                (ki.voiceCostUsd?.let { "\nRøyst  ·  ${fmtUsd(it)}" } ?: "") +
                                 "\nLaga av KI ut frå data i appen. Kan innehalde feil.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -122,14 +167,17 @@ fun KiSettingsDialog(ki: KiState, actions: KiActions, onDismiss: () -> Unit) {
         } else null,
         title = { Text("KI-innstillingar") },
         text = {
-            KiSettingsForm(ki, key, onKey = { key = it }, onModel = actions.onModel)
+            KiSettingsForm(ki, key, onKey = { key = it }, onModel = actions.onModel, onVoice = actions.onVoice)
         },
     )
 }
 
 /** Innhaldet i KI-innstillingane. Eigen funksjon, for Robolectric klarer ikkje tekstfelt inne i ein dialog. */
 @Composable
-fun KiSettingsForm(ki: KiState, key: String, onKey: (String) -> Unit, onModel: (KiModel) -> Unit) {
+fun KiSettingsForm(
+    ki: KiState, key: String,
+    onKey: (String) -> Unit, onModel: (KiModel) -> Unit, onVoice: (KiVoice) -> Unit = {},
+) {
     val uri = LocalUriHandler.current
     Column(Modifier.verticalScroll(rememberScrollState())) {
         Text(
@@ -150,29 +198,32 @@ fun KiSettingsForm(ki: KiState, key: String, onKey: (String) -> Unit, onModel: (
         )
         TextButton(onClick = { uri.openUri(OPENROUTER_KEYS_URL) }) { Text("Lag nøkkel hos OpenRouter") }
         Text("Modell", fontWeight = FontWeight.Bold)
-        KiModel.entries.forEach { m ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-                    .selectable(selected = m == ki.model, role = Role.RadioButton) { onModel(m) },
-            ) {
-                RadioButton(selected = m == ki.model, onClick = null)
-                Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(m.label)
-                    Text(m.hint, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(6.dp))
-                }
-            }
-        }
+        KiModel.entries.forEach { Choice(it.label, it.hint, it == ki.model) { onModel(it) } }
+        Spacer(Modifier.height(8.dp))
+        Text("Røyst til «Les høgt»", fontWeight = FontWeight.Bold)
+        KiVoice.entries.forEach { Choice(it.label, it.hint, it == ki.voice) { onVoice(it) } }
         Spacer(Modifier.height(8.dp))
         Text(
             "Nøkkelen blir lagra kryptert på denne telefonen og berre send til OpenRouter. " +
-                "Kvart svar blir trekt frå kreditten din der, så set gjerne ei låg grense på nøkkelen.",
+                "Kvart svar og kvar opplesing blir trekt frå kreditten din der (bortsett frå røysta i telefonen), så set gjerne ei låg grense på nøkkelen.",
             style = MaterialTheme.typography.bodySmall,
         )
+    }
+}
+
+/** Eitt val i ei liste, med ei kort forklaring under. */
+@Composable
+private fun Choice(label: String, hint: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+            Text(label)
+            Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

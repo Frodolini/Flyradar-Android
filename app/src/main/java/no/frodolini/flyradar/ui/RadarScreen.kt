@@ -149,7 +149,7 @@ fun RadarScreen(
     if (showLegend) LegendDialog(onDismiss = { showLegend = false })
     if (showAbout) AboutDialog(onDismiss = { showAbout = false })
     if (showKiSettings) KiSettingsDialog(state.ki, ki, onDismiss = { showKiSettings = false })
-    state.ki.panel?.let { KiAnswerDialog(it, onDismiss = ki.onClose) }
+    state.ki.panel?.let { KiAnswerDialog(it, state.ki, onSpeak = ki.onSpeak, onDismiss = ki.onClose) }
 }
 
 /** Tannhjulet i tittellinja: kva som skal visast, og radius. */

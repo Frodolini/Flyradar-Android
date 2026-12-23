@@ -11,7 +11,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Lagrar OpenRouter-nøkkelen og modellvalet på telefonen.
+ * Lagrar OpenRouter-nøkkelen modellvalet og røysta på telefonen.
  *
  * API-nøkkelen blir kryptert (AES-GCM) med ein nøkkel frå Android Keystore, som
  * ikkje kan hentast ut av telefonen. Fila er halden utanfor sikkerheitskopien
@@ -23,6 +23,10 @@ class KiSettings(context: Context) {
     var model: KiModel
         get() = KiModel.of(prefs.getString("model", null))
         set(v) = prefs.edit().putString("model", v.id).apply()
+
+    var voice: KiVoice
+        get() = KiVoice.of(prefs.getString("voice", null))
+        set(v) = prefs.edit().putString("voice", v.name).apply()
 
     fun hasKey(): Boolean = prefs.contains("key")
 
