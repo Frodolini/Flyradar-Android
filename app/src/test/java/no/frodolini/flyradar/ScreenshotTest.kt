@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import no.frodolini.flyradar.ais.AisStream
 import no.frodolini.flyradar.data.Aircraft
 import no.frodolini.flyradar.data.Vessel
@@ -92,7 +93,7 @@ class ScreenshotTest {
         )
         compose.setContent { FlyradarTheme { RadarScreen(state, {}, {}, {}, {}, map = { FakeMap(it) }) } }
         compose.onNodeWithText("SAS928").assertExists()
-        compose.onNodeWithText("38 000 ft (11 582 m)").assertExists()
+        compose.onNodeWithText("38\u00A0000\u00A0ft (11\u00A0582\u00A0m)").assertExists()
         compose.onNodeWithText("Boston (BOS) → København (CPH)").assertExists()
         lagre("2-fly.png")
     }
@@ -143,6 +144,64 @@ class ScreenshotTest {
         compose.onNodeWithContentDescriptionCompat("Forklaring")
         compose.onNodeWithText("Fly (farge etter høgd)").assertExists()
         lagre("4-forklaring.png", dialog = true)
+    }
+
+    @Test
+    fun kva_skjer_no_spor_ki_naar_nokkel_er_lagra() {
+        var spurt = 0
+        val state = RadarState(aircraft = fly, ki = no.frodolini.flyradar.ki.KiState(hasKey = true))
+        val ki = no.frodolini.flyradar.ui.KiActions(onSituation = { spurt++ })
+        compose.setContent { FlyradarTheme { RadarScreen(state, {}, {}, {}, {}, ki = ki, map = { FakeMap(it) }) } }
+        compose.onNodeWithText("Kva skjer no?").performClick()
+        compose.waitForIdle()
+        org.junit.Assert.assertEquals(1, spurt)
+    }
+
+    @Test
+    fun ki_innstillingar() {
+        var skrive = ""
+        var modell: no.frodolini.flyradar.ki.KiModel? = null
+        compose.setContent {
+            FlyradarTheme {
+                androidx.compose.material3.Surface {
+                    no.frodolini.flyradar.ui.KiSettingsForm(no.frodolini.flyradar.ki.KiState(), skrive, { skrive = it }, { modell = it })
+                }
+            }
+        }
+        lagre("8-ki-innstillingar.png")
+        compose.onNodeWithText("OpenRouter-nøkkel").performTextInput("sk-or-test")
+        compose.onNodeWithText("Claude Haiku 5.5").performClick()
+        compose.waitForIdle()
+        org.junit.Assert.assertEquals("sk-or-test", skrive)
+        org.junit.Assert.assertEquals(no.frodolini.flyradar.ki.KiModel.HAIKU, modell)
+    }
+
+    @Test
+    fun ki_knappen_paa_flykortet_med_stor_skrift() {
+        org.robolectric.RuntimeEnvironment.setFontScale(1.3f)
+        var hex: String? = null
+        val state = RadarState(
+            aircraft = fly, selection = Selection.Plane("478f1d"),
+            ki = no.frodolini.flyradar.ki.KiState(hasKey = true),
+        )
+        compose.setContent {
+            FlyradarTheme { RadarScreen(state, {}, {}, {}, {}, ki = no.frodolini.flyradar.ui.KiActions(onPlane = { hex = it }), map = { FakeMap(it) }) }
+        }
+        lagre("9-ki-flykort-stor-skrift.png")
+        compose.onNodeWithText("Fortel om flyet").performClick()
+        compose.waitForIdle()
+        org.junit.Assert.assertEquals("478f1d", hex)
+    }
+
+    @Test
+    fun ki_svar() {
+        val panel = no.frodolini.flyradar.ki.KiPanel("SAS928", no.frodolini.flyradar.ki.KiAnswer.Done(
+            "Dette er ein eksempeltekst til testen. Flyet flyg i jamn høgd over Nordsjøen.",
+            no.frodolini.flyradar.ki.KiModel.SONNET, 0.0042))
+        val state = RadarState(aircraft = fly, ki = no.frodolini.flyradar.ki.KiState(hasKey = true, panel = panel))
+        compose.setContent { FlyradarTheme { RadarScreen(state, {}, {}, {}, {}, map = { FakeMap(it) }) } }
+        compose.onNodeWithText("0,0042 USD", substring = true).assertExists()
+        lagre("10-ki-svar.png", dialog = true)
     }
 
     @Test

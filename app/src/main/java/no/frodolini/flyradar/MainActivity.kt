@@ -7,6 +7,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import no.frodolini.flyradar.ui.KiActions
 import no.frodolini.flyradar.ui.RadarScreen
 import no.frodolini.flyradar.ui.RadarViewModel
 import no.frodolini.flyradar.ui.theme.FlyradarTheme
@@ -16,6 +17,17 @@ import org.osmdroid.config.Configuration
 class MainActivity : ComponentActivity() {
 
     private val vm: RadarViewModel by viewModels()
+
+    private val ki by lazy {
+        KiActions(
+            onPlane = vm::explainPlane,
+            onSituation = vm::explainSituation,
+            onClose = vm::closeKi,
+            onSaveKey = vm::saveKiKey,
+            onRemoveKey = vm::removeKiKey,
+            onModel = vm::setKiModel,
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,6 +49,7 @@ class MainActivity : ComponentActivity() {
                     onSelect = vm::select,
                     onShowTrails = vm::setShowTrails,
                     onShowMoored = vm::setShowMoored,
+                    ki = ki,
                 )
             }
         }

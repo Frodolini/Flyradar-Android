@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 og eldre: KI-nøkkelen skal ikkje med i sikkerheitskopien -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="ki.xml" />
+</full-backup-content>

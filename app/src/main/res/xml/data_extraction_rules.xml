@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 og nyare: KI-nøkkelen skal ikkje med i sikkerheitskopi eller til ny telefon -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="ki.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="ki.xml" />
+    </device-transfer>
+</data-extraction-rules>

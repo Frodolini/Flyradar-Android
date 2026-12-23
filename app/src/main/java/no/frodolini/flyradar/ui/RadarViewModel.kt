@@ -1,9 +1,13 @@
 package no.frodolini.flyradar.ui
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -12,6 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import no.frodolini.flyradar.ais.AisStream
 import no.frodolini.flyradar.data.Aircraft
 import no.frodolini.flyradar.data.AircraftClient
@@ -22,6 +27,18 @@ import no.frodolini.flyradar.data.TrailBook
 import no.frodolini.flyradar.data.TrailPoint
 import no.frodolini.flyradar.data.Vessel
 import no.frodolini.flyradar.data.VesselStore
+import no.frodolini.flyradar.ki.KiAnswer
+import no.frodolini.flyradar.ki.KiException
+import no.frodolini.flyradar.ki.KiFacts
+import no.frodolini.flyradar.ki.KiModel
+import no.frodolini.flyradar.ki.KiPanel
+import no.frodolini.flyradar.ki.KiPrompt
+import no.frodolini.flyradar.ki.KiSettings
+import no.frodolini.flyradar.ki.KiState
+import no.frodolini.flyradar.ki.OpenRouterClient
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** Kva som er valt på kartet (det som blir vist i infokortet). */
 sealed interface Selection {
@@ -56,15 +73,25 @@ data class RadarState(
     val showTrails: Boolean = true,
     /** Båtar i ro er skjulte som standard. */
     val showMoored: Boolean = false,
+    /** KI-delen: om nøkkel er lagra, modellval og svaret som blir vist. */
+    val ki: KiState = KiState(),
 )
 
 /**
  * Held på tilstanden til appen: kva fly og båtar som finst, kva som er slått på,
  * og kva som er valt. Hentar data berre medan appen er synleg (start/stop).
  */
-class RadarViewModel : ViewModel() {
+class RadarViewModel(app: Application) : AndroidViewModel(app) {
 
-    private val _state = MutableStateFlow(RadarState())
+    private val kiSettings = KiSettings(app)
+    private val kiClient = OpenRouterClient()
+    private var kiJob: Job? = null
+    /** Ferske svar, så same spørsmål ikkje kostar to gonger. Verdien er tidspunkt og svar. */
+    private val kiCache = HashMap<String, Pair<Long, KiAnswer.Done>>()
+
+    private val _state = MutableStateFlow(
+        RadarState(ki = KiState(hasKey = kiSettings.hasKey(), model = kiSettings.model))
+    )
     val state: StateFlow<RadarState> = _state.asStateFlow()
 
     private val planes = AircraftClient()
@@ -125,14 +152,104 @@ class RadarViewModel : ViewModel() {
         val prev = _state.value.routes[callsign]
         if (prev != null && prev != RouteLookup.Failed) return
         _state.update { it.copy(routes = it.routes + (callsign to RouteLookup.Loading)) }
-        viewModelScope.launch {
-            val result = try {
-                withContext(Dispatchers.IO) { routeClient.fetch(callsign) }
-                    ?.let { RouteLookup.Found(it) } ?: RouteLookup.Unknown
+        viewModelScope.launch { fetchRoute(callsign) }
+    }
+
+    private suspend fun fetchRoute(callsign: String) {
+        val result = try {
+            withContext(Dispatchers.IO) { routeClient.fetch(callsign) }
+                ?.let { RouteLookup.Found(it) } ?: RouteLookup.Unknown
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            RouteLookup.Failed
+        }
+        _state.update { it.copy(routes = it.routes + (callsign to result)) }
+    }
+
+    // --- KI ---
+
+    fun setKiModel(m: KiModel) {
+        kiSettings.model = m
+        _state.update { it.copy(ki = it.ki.copy(model = m)) }
+    }
+
+    fun saveKiKey(key: String) {
+        try {
+            kiSettings.saveKey(key)
+            _state.update { it.copy(ki = it.ki.copy(hasKey = true)) }
+        } catch (e: Exception) {
+            showKi(KiPanel("KI", KiAnswer.Failed("Telefonen klarte ikkje å lagre nøkkelen trygt, så han er ikkje lagra.")))
+        }
+    }
+
+    fun removeKiKey() {
+        kiSettings.removeKey()
+        _state.update { it.copy(ki = it.ki.copy(hasKey = false)) }
+    }
+
+    fun closeKi() {
+        kiJob?.cancel(); kiJob = null
+        _state.update { it.copy(ki = it.ki.copy(panel = null)) }
+    }
+
+    /** «Fortel om flyet» */
+    fun explainPlane(hex: String) {
+        val a = _state.value.aircraft.find { it.hex == hex } ?: return
+        askKi("plane:$hex", a.label) {
+            ensureRoutes(listOf(a))
+            KiPrompt.plane(KiFacts.plane(a, foundRoute(a)))
+        }
+    }
+
+    /** «Kva skjer no?» */
+    fun explainSituation() {
+        val st = _state.value
+        askKi("situation:${st.radiusKm}", "Kva skjer no?") {
+            if (st.planeUpdated == null) throw KiException("Appen har ikkje fått flydata enno. Prøv igjen om litt.")
+            ensureRoutes(KiFacts.picked(st.aircraft))
+            val clock = SimpleDateFormat("HH:mm", Locale.ROOT).format(Date(st.planeUpdated))
+            KiPrompt.situation(KiFacts.situation(st.aircraft, st.radiusKm, clock, ::foundRoute))
+        }
+    }
+
+    private fun askKi(id: String, title: String, question: suspend () -> String) {
+        kiJob?.cancel()
+        val model = _state.value.ki.model
+        val cacheKey = "${model.id}|$id"
+        val now = System.currentTimeMillis()
+        kiCache.values.removeAll { now - it.first > KI_CACHE_MS }
+        kiCache[cacheKey]?.let { showKi(KiPanel(title, it.second)); return }
+
+        showKi(KiPanel(title, KiAnswer.Loading))
+        kiJob = viewModelScope.launch {
+            val answer = try {
+                val key = withContext(Dispatchers.IO) { kiSettings.loadKey() }
+                    ?: throw KiException("Fekk ikkje opna nøkkelen. Lim han inn på nytt under tannhjulet → KI-innstillingar.")
+                val q = question()
+                val r = withContext(Dispatchers.IO) { kiClient.ask(key, model, KiPrompt.SYSTEM, q) }
+                KiAnswer.Done(r.text, model, r.costUsd).also { kiCache[cacheKey] = System.currentTimeMillis() to it }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                RouteLookup.Failed
+                KiAnswer.Failed((e as? KiException)?.message ?: "Noko gjekk gale. Prøv igjen.")
             }
-            _state.update { it.copy(routes = it.routes + (callsign to result)) }
+            showKi(KiPanel(title, answer))
+        }
+    }
+
+    private fun showKi(p: KiPanel) = _state.update { it.copy(ki = it.ki.copy(panel = p)) }
+
+    private fun foundRoute(a: Aircraft): FlightRoute? =
+        (a.callsign?.let { _state.value.routes[it] } as? RouteLookup.Found)?.route
+
+    /** Slår opp ruter som manglar, fire om gongen. Startar ikkje nye oppslag etter 8 sekund. */
+    private suspend fun ensureRoutes(planes: List<Aircraft>) {
+        withTimeoutOrNull(8000) {
+            planes.mapNotNull { it.callsign }.distinct()
+                .filter { cs -> _state.value.routes[cs].let { it !is RouteLookup.Found && it != RouteLookup.Unknown } }
+                .chunked(4)
+                .forEach { group -> group.map { async { fetchRoute(it) } }.awaitAll() }
         }
     }
 
@@ -200,4 +317,9 @@ class RadarViewModel : ViewModel() {
     }
 
     override fun onCleared() = stop()
+
+    private companion object {
+        /** Kor lenge eit svar blir brukt om att. */
+        const val KI_CACHE_MS = 90_000L
+    }
 }

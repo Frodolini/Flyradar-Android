@@ -23,6 +23,16 @@ Kart over fly og båtar rundt Stord, i sanntid. Ingen konto, ingen nøkkel og in
 - Grøn tittellinje med «Frodes Flyradar»
 - Krev Android 8.0 eller nyare
 
+## KI-delen (under utprøving)
+
+- **«Fortel om flyet»** på flykortet: ein språkmodell fortel om flytypen, posisjonen og ruta
+- **«Kva skjer no?»** på kartet: eit samla bilete av trafikken rundt Stord
+- **«Les høgt»** brukar den norske røysta i telefonen
+- Krev din eigen nøkkel frå [OpenRouter](https://openrouter.ai/settings/keys), som du limer inn under tannhjulet → KI-innstillingar. Der vel du òg modell. Utan nøkkel verkar resten av appen som før
+- Nøkkelen blir lagra kryptert på telefonen, er ikkje med i sikkerheitskopien og blir berre send til OpenRouter
+
+Arbeidsdelinga er at **koden finn fakta, og KI-en fortel**: avstand, tid att og retning blir rekna ut i appen, og ruta kjem frå adsbdb. Stemmer ruta dårleg med posisjon og kurs, får KI-en vite at ho er usikker.
+
 ## Installere
 
 1. Last ned `Flyradar-x.y-release.apk` frå [Releases](../../releases).
@@ -38,9 +48,11 @@ Opne mappa i **Android Studio** og trykk ▶ Run. Eller frå kommandolinja:
 
 ```bash
 ./gradlew testDebugUnitTest   # køyr testane (og lag skjermbilete i app/build/skjermbilete/)
-./gradlew assembleDebug       # byggjer app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleDebug       # byggjer testversjonen «Flyradar KI»: app/build/outputs/apk/debug/Flyradar-x.y-debug.apk
 ./gradlew assembleRelease     # signert versjon: app/build/outputs/apk/release/Flyradar-x.y-release.apk
 ```
+
+Testversjonen (debug) har eigen app-ID, så han ligg ved sida av den vanlege Flyradar på telefonen.
 
 Signert release-bygg krev fila `keystore.properties` i rotmappa (ligg **ikkje** i repoet):
 
@@ -74,6 +86,14 @@ Ved ny versjon: auk `versionCode` (og `versionName`) i `app/build.gradle.kts`, b
 | `data/FlightRoute.kt` | Slår opp flyrute (frå–til) på kallesignalet hos adsbdb.com |
 | `data/Trails.kt` | `TrailBook`, som hugsar posisjonar og lagar spor |
 | `data/Geo.kt` | Midtpunktet (Stord) og avstandsrekning |
+| `ki/KiFacts.kt` | Reknar ut og set opp faktalista KI-en får |
+| `ki/KiPrompt.kt` | Instruksen til språkmodellen: tone, lengd og reglar |
+| `ki/AircraftTypes.kt` | Omset flytypekodar til namn, t.d. A20N til Airbus A320neo |
+| `ki/OpenRouterClient.kt` | Spør modellen via OpenRouter, og forklarer feil |
+| `ki/KiSettings.kt` | Lagrar nøkkelen kryptert, og modellvalet |
+| `ki/KiModel.kt` | Modellane du kan velje, og tilstanden til KI-delen |
+| `ki/Speaker.kt` | Les svaret høgt |
+| `ui/KiDialogs.kt` | Vindauga for svar og KI-innstillingar |
 | `ais/AisDecoder.kt` | Dekodar AIS-meldingar (six-bit-format) til posisjon, namn, type osv. |
 | `ais/AisStream.kt` | TCP-kopling til Kystverket, med automatisk gjenoppkopling |
 | `src/test/...` | Testar: AIS-dekoding, flydata, ruter, ETA, spor, båtlager og skjermbilete (Robolectric) |

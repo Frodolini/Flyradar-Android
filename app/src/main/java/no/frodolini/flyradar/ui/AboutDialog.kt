@@ -57,7 +57,8 @@ fun AboutDialog(onDismiss: () -> Unit) {
                     "• Kart: © OpenStreetMap-bidragsytarar, ODbL\n" +
                         "• Fly: adsb.lol (ODbL) og adsb.fi\n" +
                         "• Flyruter: adsbdb.com\n" +
-                        "• Båtar: Kystverket, open AIS-straum, Norsk lisens for offentlege data (NLOD)"
+                        "• Båtar: Kystverket, open AIS-straum, Norsk lisens for offentlege data (NLOD)\n" +
+                        "• KI-forteljingar: språkmodell via openrouter.ai, med din eigen nøkkel"
                 )
                 Body("Data kan vere forseinka, mangelfulle eller feil. Bruk ikkje appen til navigasjon.")
 

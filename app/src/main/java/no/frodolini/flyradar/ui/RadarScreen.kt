@@ -29,6 +29,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -85,11 +87,15 @@ fun RadarScreen(
     onSelect: (Selection?) -> Unit,
     onShowTrails: (Boolean) -> Unit = {},
     onShowMoored: (Boolean) -> Unit = {},
+    ki: KiActions = KiActions(),
     // Kartet kan bytast ut i testar, der osmdroid ikkje kan køyre
     map: @Composable (Modifier) -> Unit = { m -> RadarMap(state, onSelect, m) },
 ) {
     var showLegend by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    var showKiSettings by remember { mutableStateOf(false) }
+    // Utan nøkkel opnar KI-knappane innstillingane i staden
+    val withKey: (() -> Unit) -> Unit = { action -> if (state.ki.hasKey) action() else showKiSettings = true }
     val boats = state.visibleVessels()
 
     Scaffold(
@@ -98,7 +104,8 @@ fun RadarScreen(
                 title = { Text("Frodes Flyradar") },
                 colors = greenTopBarColors(),
                 actions = {
-                    SettingsMenu(state, onShowPlanes, onShowBoats, onShowMoored, onShowTrails, onRadius, onAbout = { showAbout = true })
+                    SettingsMenu(state, onShowPlanes, onShowBoats, onShowMoored, onShowTrails, onRadius,
+                        onKi = { showKiSettings = true }, onAbout = { showAbout = true })
                     IconButton(onClick = { showLegend = true }) {
                         Icon(Icons.Filled.Info, contentDescription = "Forklaring")
                     }
@@ -112,13 +119,20 @@ fun RadarScreen(
                 map(Modifier.fillMaxSize())
                 val sel = state.selection
                 val card: (@Composable () -> Unit)? = when (sel) {
-                    is Selection.Plane -> state.aircraft.find { it.hex == sel.hex }?.let { a -> { PlaneCard(a, a.callsign?.let { state.routes[it] }) } }
+                    is Selection.Plane -> state.aircraft.find { it.hex == sel.hex }?.let { a -> {
+                        PlaneCard(a, a.callsign?.let { state.routes[it] }, onExplain = { withKey { ki.onPlane(a.hex) } })
+                    } }
                     is Selection.Boat -> state.vessels.find { it.mmsi == sel.mmsi }?.let { v -> { BoatCard(v) } }
                     null -> null
                 }
                 if (card != null) {
                     InfoCard(onClose = { onSelect(null) }, content = card,
                         modifier = Modifier.align(Alignment.BottomCenter))
+                } else if (state.showPlanes) {
+                    ExtendedFloatingActionButton(
+                        onClick = { withKey(ki.onSituation) },
+                        modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(16.dp),
+                    ) { Text("Kva skjer no?") }
                 }
                 Text(
                     "© OpenStreetMap-bidragsytarar",
@@ -134,6 +148,8 @@ fun RadarScreen(
 
     if (showLegend) LegendDialog(onDismiss = { showLegend = false })
     if (showAbout) AboutDialog(onDismiss = { showAbout = false })
+    if (showKiSettings) KiSettingsDialog(state.ki, ki, onDismiss = { showKiSettings = false })
+    state.ki.panel?.let { KiAnswerDialog(it, onDismiss = ki.onClose) }
 }
 
 /** Tannhjulet i tittellinja: kva som skal visast, og radius. */
@@ -142,7 +158,7 @@ private fun SettingsMenu(
     state: RadarState,
     onShowPlanes: (Boolean) -> Unit, onShowBoats: (Boolean) -> Unit,
     onShowMoored: (Boolean) -> Unit, onShowTrails: (Boolean) -> Unit, onRadius: (Int) -> Unit,
-    onAbout: () -> Unit,
+    onKi: () -> Unit, onAbout: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     Box {
@@ -168,6 +184,11 @@ private fun SettingsMenu(
                 )
             }
             HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("KI-innstillingar") },
+                onClick = { open = false; onKi() },
+                leadingIcon = { Icon(Icons.Filled.Settings, null) },
+            )
             DropdownMenuItem(
                 text = { Text("Om Flyradar") },
                 onClick = { open = false; onAbout() },
@@ -240,8 +261,9 @@ private fun InfoCard(onClose: () -> Unit, content: @Composable () -> Unit, modif
         shape = RoundedCornerShape(16.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
     ) {
-        Box {
-            Column(Modifier.padding(16.dp)) { content() }
+        Box(Modifier.fillMaxWidth()) {
+            // Kan rullast, så alt er å nå også med stor skrift
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) { content() }
             IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd)) {
                 Icon(Icons.Filled.Close, contentDescription = "Lukk")
             }
@@ -250,7 +272,7 @@ private fun InfoCard(onClose: () -> Unit, content: @Composable () -> Unit, modif
 }
 
 @Composable
-private fun PlaneCard(a: Aircraft, route: RouteLookup?) {
+private fun PlaneCard(a: Aircraft, route: RouteLookup?, onExplain: () -> Unit) {
     Title(a.label, Color(Palette.altitude(a)))
     Sub(listOfNotNull(a.type, a.description).joinToString(" · ").ifEmpty { "Ukjend flytype" })
     Spacer(Modifier.height(6.dp))
@@ -267,8 +289,8 @@ private fun PlaneCard(a: Aircraft, route: RouteLookup?) {
         RouteLookup.Unknown -> Sub("Ukjend rute")
         null -> Sub(if (a.callsign == null) "Ingen rute (manglar kallesignal)" else "Ukjend rute")
     }
-    Spacer(Modifier.height(8.dp))
-    Field("Høgd", if (a.onGround) "På bakken" else a.altitudeFt?.let { "${fmtInt(it)} ft (${fmtInt((it * 0.3048).roundToInt())} m)" })
+    FilledTonalButton(onClick = onExplain, modifier = Modifier.padding(vertical = 4.dp)) { Text("Fortel om flyet") }
+    Field("Høgd", if (a.onGround) "På bakken" else a.altitudeFt?.let { "${fmtInt(it)}\u00A0ft (${fmtInt((it * 0.3048).roundToInt())}\u00A0m)" })
     Field("Stig/søkk", a.verticalRate?.takeIf { abs(it) >= 64 }?.let { "${if (it > 0) "↑" else "↓"} ${fmtInt(abs(it))} ft/min" } ?: "Flatt")
     Field("Fart", a.speedKnots?.let { "${it.roundToInt()} kt (${(it * 1.852).roundToInt()} km/t)" })
     Field("Kurs", a.track?.let { "${it.roundToInt()}°" })
@@ -370,4 +392,4 @@ private val etaFormat = java.time.format.DateTimeFormatter
 private fun fmtEta(t: java.time.Instant): String = etaFormat.format(t)
 
 private fun klokke(ms: Long): String = SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(Date(ms))
-private fun fmtInt(n: Int): String = "%,d".format(Locale.ROOT, n).replace(',', ' ')
+private fun fmtInt(n: Int): String = "%,d".format(Locale.ROOT, n).replace(',', '\u00A0')  // hardt mellomrom, så tal ikkje blir delte over to linjer

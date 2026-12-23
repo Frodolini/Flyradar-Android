@@ -39,6 +39,11 @@ android {
     }
 
     buildTypes {
+        // Testversjonen er ein eigen app («Flyradar KI»), så han kan liggje ved sida av den vanlege
+        debug {
+            applicationIdSuffix = ".ki"
+            versionNameSuffix = "-ki"
+        }
         release {
             isMinifyEnabled = false
             if (keystorePropsFile.exists()) {
