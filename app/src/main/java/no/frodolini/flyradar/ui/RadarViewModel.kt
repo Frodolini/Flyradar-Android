@@ -6,7 +6,6 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,7 +24,6 @@ import no.frodolini.flyradar.data.TrailBook
 import no.frodolini.flyradar.data.TrailPoint
 import no.frodolini.flyradar.data.Vessel
 import no.frodolini.flyradar.data.VesselStore
-import no.frodolini.flyradar.ki.AudioBuffer
 import no.frodolini.flyradar.ki.KiAnswer
 import no.frodolini.flyradar.ki.KiException
 import no.frodolini.flyradar.ki.KiFacts
@@ -39,6 +37,7 @@ import no.frodolini.flyradar.ki.KiSettings
 import no.frodolini.flyradar.ki.KiSpeech
 import no.frodolini.flyradar.ki.KiState
 import no.frodolini.flyradar.ki.KiVoice
+import no.frodolini.flyradar.ki.Narration
 import no.frodolini.flyradar.ki.OpenRouterClient
 import no.frodolini.flyradar.ki.PcmPlayer
 import java.io.IOException
@@ -96,11 +95,9 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
     private val kiCache = HashMap<String, Pair<Long, KiAnswer.Done>>()
 
     private var speechJob: Job? = null
-    private var costJob: Job? = null
     private var player: PcmPlayer? = null
-    /** Siste opplesing, så det er gratis å høyre same teksten om att. */
-    private var lastAudio: Audio? = null
-    private class Audio(val voice: KiVoice, val text: String, val rate: Int, val buffer: AudioBuffer)
+    /** Opplesinga av svaret som er framme. Blir teken vare på, så det er gratis å høyre henne om att. */
+    private var narration: Narration? = null
 
     private val _state = MutableStateFlow(
         RadarState(ki = KiState(hasKey = kiSettings.hasKey(), model = kiSettings.model, voice = kiSettings.voice))
@@ -202,7 +199,7 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
     fun closeKi() {
         kiJob?.cancel(); kiJob = null
         stopSpeech()
-        costJob?.cancel(); costJob = null
+        dropUnfinishedNarration()
         _state.update { it.copy(ki = it.ki.copy(panel = null, minimized = false, voiceCostUsd = null)) }
     }
 
@@ -214,38 +211,21 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
         val ki = _state.value.ki
         if (ki.speech == KiSpeech.Loading || ki.speech == KiSpeech.Playing) { stopSpeech(); return }
         val done = ki.panel?.answer as? KiAnswer.Done ?: return
-        val text = done.text
         val voice = ki.voice
-        val voiceId = voice.id ?: return
+        if (voice.id == null) return
         val p = PcmPlayer(getApplication())
         player = p
         setSpeech(KiSpeech.Loading)
         setKiMinimized(true)
+        val n = narrationFor(done.text, voice)
+        n.parts.indices.forEach { loadPart(n, it) }
+        followSpeech(p, n, done.mentions)
         speechJob = viewModelScope.launch {
             val onStart = { if (player === p && !p.stopped) setSpeech(KiSpeech.Playing) }
             val end = try {
                 withContext(Dispatchers.IO) {
-                    val saved = lastAudio?.takeIf { it.voice == voice && it.text == text }
-                    if (saved != null) {
-                        followSpeech(p, saved, done.mentions)
-                        p.play(saved.buffer.open { p.stopped }, saved.rate, onStart)
-                    } else {
-                        val key = kiSettings.loadKey() ?: throw KiException(NO_KEY)
-                        val speech = kiClient.speak(key, voiceId, text)
-                        speech.generationId?.let { id -> launchCostLookup(key, id) }
-                        val audio = Audio(voice, text, speech.rate, AudioBuffer())
-                        coroutineScope {
-                            launch { audio.buffer.fill(speech.input) }
-                            try {
-                                followSpeech(p, audio, done.mentions)
-                                p.play(audio.buffer.open { p.stopped }, speech.rate, onStart)
-                            } finally {
-                                speech.close()      // stoppar nedlastinga viss ho enno er i gang
-                            }
-                        }
-                        if (audio.buffer.total == 0) throw KiException("Røysta gav tom lyd. Prøv igjen.")
-                        if (audio.buffer.total != null) lastAudio = audio
-                    }
+                    val sound = n.open { p.stopped }    // ventar til den første lyden er komen
+                    p.play(sound, n.rate, onStart)
                 }
                 KiSpeech.Idle
             } catch (e: CancellationException) {
@@ -262,6 +242,34 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun narrationFor(text: String, voice: KiVoice): Narration {
+        narration?.takeIf { it.text == text && it.voice == voice && !it.failed }?.let { return it }
+        narration?.close()
+        return Narration(voice, text).also { narration = it }
+    }
+
+    private fun dropUnfinishedNarration() {
+        if (narration?.complete == false) { narration?.close(); narration = null }
+    }
+
+    private fun loadPart(n: Narration, i: Int) {
+        val voiceId = n.voice.id ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val key = kiSettings.loadKey()
+            n.load(
+                n.parts[i],
+                speak = { kiClient.speak(key ?: throw KiException(NO_KEY), voiceId, it) },
+                onGeneration = { id -> if (key != null) addCost(n, key, id) },
+            )
+        }
+    }
+
+    /** Hentar berre opninga medan du les teksten, så «Les høgt» startar med ein gong. */
+    private fun prepareSpeech(text: String) {
+        val voice = _state.value.ki.voice
+        if (voice.id != null) loadPart(narrationFor(text, voice), 0)
+    }
+
     private fun stopSpeech() {
         player?.stop(); player = null
         speechJob?.cancel(); speechJob = null
@@ -273,26 +281,24 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Finn ut kva fly røysta held på med, så rett ring kan lyse på kartet. */
-    private fun followSpeech(p: PcmPlayer, audio: Audio, mentions: List<KiMention>) {
+    private fun followSpeech(p: PcmPlayer, n: Narration, mentions: List<KiMention>) {
         viewModelScope.launch {
             while (player === p) {
                 delay(300)
                 if (_state.value.ki.speech != KiSpeech.Playing || player !== p) continue
-                val total = audio.buffer.total?.let { it / 2.0 / audio.rate }
-                val hex = KiMentions.at(mentions, KiMentions.charAt(p.playedSec, total, audio.text.length))
+                val hex = KiMentions.at(mentions, n.charAt(p.playedSec))
                 if (hex != _state.value.ki.speakingHex) _state.update { it.copy(ki = it.ki.copy(speakingHex = hex)) }
             }
         }
     }
 
-    /** Prisen for lyd er ikkje klar med ein gong, så me spør nokre gonger. */
-    private fun launchCostLookup(key: String, id: String) {
-        costJob?.cancel()
-        costJob = viewModelScope.launch {
+    /** Prisen for ein lydbit er ikkje klar med ein gong, så me spør nokre gonger og legg han til summen. */
+    private fun addCost(n: Narration, key: String, id: String) {
+        viewModelScope.launch {
             for (sec in listOf(3, 6, 12)) {
                 delay(sec * 1000L)
                 val usd = withContext(Dispatchers.IO) { kiClient.cost(key, id) } ?: continue
-                _state.update { it.copy(ki = it.ki.copy(voiceCostUsd = usd)) }
+                if (narration === n) _state.update { it.copy(ki = it.ki.copy(voiceCostUsd = (it.ki.voiceCostUsd ?: 0.0) + usd)) }
                 return@launch
             }
         }
@@ -322,13 +328,13 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
         // Eit nytt spørsmål kan kome medan det førre blir lese høgt
         kiJob?.cancel()
         stopSpeech()
-        costJob?.cancel(); costJob = null
+        dropUnfinishedNarration()
         _state.update { it.copy(ki = it.ki.copy(minimized = false, voiceCostUsd = null)) }
         val model = _state.value.ki.model
         val cacheKey = "${model.id}|$id"
         val now = System.currentTimeMillis()
         kiCache.values.removeAll { now - it.first > KI_CACHE_MS }
-        kiCache[cacheKey]?.let { showKi(KiPanel(title, it.second)); return }
+        kiCache[cacheKey]?.let { showKi(KiPanel(title, it.second)); prepareSpeech(it.second.text); return }
 
         showKi(KiPanel(title, KiAnswer.Loading))
         kiJob = viewModelScope.launch {
@@ -344,6 +350,7 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
                 KiAnswer.Failed((e as? KiException)?.message ?: "Noko gjekk gale. Prøv igjen.")
             }
             showKi(KiPanel(title, answer))
+            if (answer is KiAnswer.Done) prepareSpeech(answer.text)
         }
     }
 

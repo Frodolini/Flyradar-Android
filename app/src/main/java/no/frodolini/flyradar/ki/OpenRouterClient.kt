@@ -77,8 +77,8 @@ class OpenRouterClient(
     }
 
     /** Lyden frå talemodellen, klar til å spelast av medan han kjem. */
-    class Speech(val input: InputStream, val rate: Int, val generationId: String?, private val conn: HttpURLConnection) : Closeable {
-        override fun close() = conn.disconnect()
+    class Speech(val input: InputStream, val rate: Int, val generationId: String?, private val onClose: () -> Unit) : Closeable {
+        override fun close() = onClose()
     }
 
     /** Bed talemodellen lese [text]. Den som kallar, må lukke svaret. */
@@ -89,15 +89,15 @@ class OpenRouterClient(
             val code = conn.responseCode
             if (code == 400 || code == 404)
                 throw KiException("Røysta er ikkje tilgjengeleg no. Vel ei anna under tannhjulet → KI-innstillingar.")
-            if (code != 200) throw KiException(errorText(code))
+            if (code != 200) throw KiException(errorText(code), isTemporary(code))
             val type = conn.contentType.orEmpty()
             if ("json" in type || "mpeg" in type) throw KiException("Fekk ikkje lyd eg kan spele av. Prøv igjen.")
-            return Speech(conn.inputStream, sampleRate(type), conn.getHeaderField("X-Generation-Id"), conn)
+            return Speech(conn.inputStream, sampleRate(type), conn.getHeaderField("X-Generation-Id")) { conn.disconnect() }
         } catch (e: Exception) {
             conn.disconnect()
             throw when (e) {
                 is SocketTimeoutException -> KiException("Røysta brukte for lang tid. Prøv igjen.")
-                is IOException -> KiException("Fekk ikkje kontakt med OpenRouter. Er telefonen på nett?")
+                is IOException -> KiException("Fekk ikkje kontakt med OpenRouter. Er telefonen på nett?", temporary = true)
                 else -> e
             }
         }

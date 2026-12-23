@@ -36,10 +36,20 @@ class AudioBuffer {
     private var data = ByteArray(1 shl 16)
     private var size = 0
     private var done = false
-    private var error: IOException? = null
+    private var error: Exception? = null
+    // Ei lydprøve er 2 byte. Ein byte til overs ville forskyve all lyden i neste bit.
+    private val whole get() = size - size % 2
 
     /** Tal byte når alt er lasta ned, elles null. */
-    val total: Int? get() = synchronized(lock) { if (done && error == null) size else null }
+    val total: Int? get() = synchronized(lock) { if (done && error == null) whole else null }
+    val failed: Boolean get() = synchronized(lock) { error != null }
+
+    fun fail(e: Exception) = synchronized(lock) { error = e; done = true; lock.notifyAll() }
+
+    /** Ventar til det er noko å spele, eller til det er klart at det ikkje kjem noko. */
+    fun awaitStart(cancelled: () -> Boolean) = synchronized(lock) {
+        while (whole == 0 && !done && !cancelled()) lock.wait(200)
+    }
 
     /** Les heile [input]. Feil blir gjevne vidare til den som spelar av. */
     fun fill(input: InputStream) {
@@ -59,7 +69,11 @@ class AudioBuffer {
         } catch (e: IOException) {
             e
         }
-        synchronized(lock) { error = failure; done = true; lock.notifyAll() }
+        synchronized(lock) {
+            error = failure ?: if (whole == 0) KiException("Røysta gav tom lyd. Prøv igjen.") else null
+            done = true
+            lock.notifyAll()
+        }
     }
 
     /** Les frå starten, og ventar når det ikkje er kome meir. Sluttar når [cancelled] blir sann. */
@@ -70,10 +84,10 @@ class AudioBuffer {
             return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xFF
         }
         override fun read(b: ByteArray, off: Int, len: Int): Int = synchronized(lock) {
-            while (pos >= size && !done && !cancelled()) lock.wait(200)
+            while (pos >= whole && !done && !cancelled()) lock.wait(200)
             if (cancelled()) return -1
-            if (pos >= size) { error?.let { throw it }; return -1 }
-            val n = minOf(len, size - pos)
+            if (pos >= whole) { error?.let { throw it }; return -1 }
+            val n = minOf(len, whole - pos)
             data.copyInto(b, off, pos, pos + n)
             pos += n
             n

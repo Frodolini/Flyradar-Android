@@ -226,8 +226,8 @@ class KiTest {
         t.join()
         org.junit.Assert.assertArrayEquals(alt.copyOf(1000), ut.toByteArray())
         // Alt er lasta ned: lengda er kjend, og lyden kan spelast om att
-        assertEquals(1001, buffer.total)
-        org.junit.Assert.assertArrayEquals(alt, buffer.open().readBytes())
+        assertEquals(1000, buffer.total)      // den halve lydprøva på slutten er kutta
+        org.junit.Assert.assertArrayEquals(alt.copyOf(1000), buffer.open().readBytes())
     }
 
     @Test

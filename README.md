@@ -96,6 +96,7 @@ Ved ny versjon: auk `versionCode` (og `versionName`) i `app/build.gradle.kts`, b
 | `ki/KiMentions.kt` | Finn flya som er nemnde i svaret, til ringane på kartet |
 | `ui/RouteBook.kt` | Held styr på ruteoppslag, og prøver på nytt når dei feilar |
 | `ki/KiVoice.kt` | Røystene du kan velje, og regien til talemodellen |
+| `ki/Narration.kt` | Deler opplesinga i bitar, så lyden kjem raskt i gang |
 | `ki/PcmPlayer.kt` | Spelar av lyden medan han blir lasta ned |
 | `ki/Speaker.kt` | Røysta i telefonen |
 | `ui/KiDialogs.kt` | Vindauga for svar og KI-innstillingar |
