@@ -13,9 +13,10 @@ enum class KiVoice(val id: String?, val label: String, val hint: String) {
     companion object {
         const val MODEL = "google/gemini-3.8-flash-tts"
 
-        /** Regien til talemodellen. Same uttale-instruks som på debattsida. */
+        /** Regien til talemodellen. Uttale-instruksen er den same som på debattsida. */
         const val INSTRUCTIONS = "Les på norsk nynorsk med naturleg norsk uttale. " +
-            "Varm og roleg forteljar i radio, som er glad i fly. Tydeleg og i roleg tempo."
+            "Dramatisk og fengslande forteljar, som i ein storslagen naturfilm. Spenning og undring i stemma, " +
+            "med kunstpausar og variasjon i tempoet, men uttal alle ord klart."
 
         fun of(name: String?): KiVoice = entries.find { it.name == name } ?: CHARON
     }

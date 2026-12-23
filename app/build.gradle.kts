@@ -42,7 +42,7 @@ android {
         // Testversjonen er ein eigen app («Flyradar KI»), så han kan liggje ved sida av den vanlege
         debug {
             applicationIdSuffix = ".ki"
-            versionNameSuffix = "-ki4"
+            versionNameSuffix = "-ki5"
         }
         release {
             isMinifyEnabled = false

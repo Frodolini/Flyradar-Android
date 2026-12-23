@@ -92,6 +92,7 @@ class PcmPlayer(context: Context) {
     private var track: AudioTrack? = null
 
     @Volatile var stopped = false; private set
+    @Volatile private var paused = false
 
     /** Sekund som er spelte så langt. */
     val playedSec: Double get() = synchronized(lock) {
@@ -102,11 +103,15 @@ class PcmPlayer(context: Context) {
 
     /** Blokkerer til lyden er ferdig spelt eller [stop] er kalla. Må køyrast utanfor hovudtråden. */
     fun play(input: InputStream, rate: Int, onStart: () -> Unit) {
-        // Dempar musikk medan røysta snakkar, og tagnar viss det til dømes ringjer
+        // Dempar musikk medan røysta snakkar. Tek pause ved korte lydar frå andre appar, og held så fram.
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
             .setAudioAttributes(attributes)
             .setOnAudioFocusChangeListener {
-                if (it == AudioManager.AUDIOFOCUS_LOSS || it == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) stop()
+                when (it) {
+                    AudioManager.AUDIOFOCUS_LOSS -> stop()
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> pause(true)
+                    AudioManager.AUDIOFOCUS_GAIN -> pause(false)
+                }
             }
             .build()
         // Minst eitt sekund buffer, så små hakk i nettet ikkje høyrest
@@ -136,17 +141,17 @@ class PcmPlayer(context: Context) {
                 // Kastar oss ut av lesinga, så nedlastinga òg stoppar
                 if (stopped) throw Stopped()
                 if (frames == 0) onStart()
-                t.write(data, 0, n)
+                writeAll(t, data, n)
                 frames += n / 2
             }
             if (stopped || frames == 0) return
             // Stille på slutten fyller bufferen, så det siste ordet blir spelt heilt ut
-            t.write(ByteArray(bufferBytes), 0, bufferBytes)
+            writeAll(t, ByteArray(bufferBytes), bufferBytes)
             var last = -1
             var still = 0
             while (!stopped && t.playbackHeadPosition < frames && still < 20) {
                 val head = t.playbackHeadPosition
-                still = if (head == last) still + 1 else 0
+                still = if (head == last && !paused) still + 1 else 0
                 last = head
                 Thread.sleep(100)
             }
@@ -155,6 +160,25 @@ class PcmPlayer(context: Context) {
         } finally {
             synchronized(lock) { track = null; t.release() }
             audio.abandonAudioFocusRequest(focus)
+        }
+    }
+
+    /** Eit pausa spor kan ta imot berre delar av lyden, så resten må skrivast etterpå. */
+    private fun writeAll(t: AudioTrack, data: ByteArray, n: Int) {
+        var off = 0
+        while (off < n && !stopped) {
+            val w = if (paused) 0 else t.write(data, off, n - off)
+            if (w < 0) throw IOException("AudioTrack $w")
+            if (w == 0) Thread.sleep(50)
+            off += w
+        }
+    }
+
+    private fun pause(on: Boolean) {
+        synchronized(lock) {
+            if (stopped) return
+            paused = on
+            track?.let { runCatching { if (on) it.pause() else it.play() } }
         }
     }
 

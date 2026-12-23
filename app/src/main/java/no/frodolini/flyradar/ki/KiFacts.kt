@@ -86,8 +86,12 @@ object KiFacts {
         "Posisjon" to position(a.lat, a.lon),
         "Avstand frå Stord" to "${distanceKm(Stord.LAT, Stord.LON, a.lat, a.lon).roundToInt()} km",
         "Høgd" to altitudeText(a),
+        "Høgd samanlikna" to mountainText(a),
+        "Temperatur ute" to temperatureText(a),
         "Stig eller søkk" to verticalText(a),
         "Fart" to a.speedKnots?.let { "${(it * KM_PER_NM).roundToInt()} km/t (${it.roundToInt()} knop)" },
+        "Fart i minuttet" to a.speedKnots?.takeIf { !a.onGround && it > 100 }
+            ?.let { "om lag ${number(it * KM_PER_NM / 60)} km kvart minutt" },
         "Kurs" to a.track?.let { "${it.roundToInt()} grader (${compass(it)})" },
         "Retning rett mot målet" to route?.takeIf { !a.onGround && !routeLooksWrong(a, it) }?.let {
             val b = bearingDeg(a.lat, a.lon, it.destination.lat, it.destination.lon)
@@ -140,6 +144,30 @@ object KiFacts {
     private fun altitudeText(a: Aircraft): String? =
         if (a.onGround) "på bakken"
         else a.altitudeFt?.let { "${(it * 0.3048 / 100).roundToInt() * 100} meter ($it fot)" }
+
+    private fun mountainText(a: Aircraft): String? {
+        val times = (a.altitudeFt?.takeIf { !a.onGround } ?: return null) * 0.3048 / GALDHOPIGGEN_M
+        return if (times < 1.25) null else "om lag ${number(times)} gonger så høgt som Galdhøpiggen"
+    }
+
+    /** Målt viss flyet sender det, elles kva som er vanleg i høgda (standardatmosfæren). */
+    private fun temperatureText(a: Aircraft): String? {
+        if (a.onGround) return null
+        a.outsideTempC?.let { return "om lag ${degrees(it)} (frå data flyet sender)" }
+        val km = (a.altitudeFt ?: return null) * 0.3048 / 1000
+        if (km < 2) return null     // nær bakken avgjer vêret meir enn høgda
+        return "om lag ${degrees(maxOf(15 - 6.5 * km, -56.5))} (vanleg i denne høgda, ikkje målt)"
+    }
+
+    private fun degrees(c: Double): String = c.roundToInt().let { if (it < 0) "minus ${-it} grader" else "$it grader" }
+
+    /** Næraste halve, med komma: 4,5 eller 15. */
+    private fun number(v: Double): String {
+        val halves = (v * 2).roundToInt()
+        return if (halves % 2 == 0) "${halves / 2}" else "${halves / 2},5"
+    }
+
+    private const val GALDHOPIGGEN_M = 2469.0
 
     private fun verticalText(a: Aircraft): String? {
         if (a.onGround) return null

@@ -100,6 +100,84 @@ class KiTest {
     }
 
     @Test
+    fun fakta_til_den_dramatiske_tonen() {
+        val f = KiFacts.plane(dal, KiRoute(dalRute))
+        assertTrue(f, "Høgd samanlikna: om lag 4,5 gonger så høgt som Galdhøpiggen" in f)
+        assertTrue(f, "Temperatur ute: om lag minus 56 grader (vanleg i denne høgda, ikkje målt)" in f)
+        assertTrue(f, "Fart i minuttet: om lag 14,5 km kvart minutt" in f)
+        assertTrue("minus 48 grader (frå data flyet sender)" in KiFacts.plane(dal.copy(outsideTempC = -48.2), KiRoute(null)))
+        // Lågt og på bakken: ingen gjetting
+        val lav = KiFacts.plane(sas.copy(altitudeFt = 3000), KiRoute(null))
+        assertFalse(lav, "Temperatur" in lav || "Galdhøpiggen" in lav)
+        assertFalse("Temperatur" in KiFacts.plane(sas.copy(onGround = true), KiRoute(null)))
+    }
+
+    /** Svarar med eitt og eitt av [replies], og tek vare på det som vart sendt. */
+    private fun withServer(vararg replies: Pair<String, String>, call: (OpenRouterClient) -> Unit): List<JSONObject> {
+        val sent = java.util.Collections.synchronizedList(mutableListOf<JSONObject>())
+        ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).use { srv ->
+            val t = thread {
+                for ((status, reply) in replies) runCatching {
+                    srv.accept().use { s ->
+                        val inp = s.getInputStream()
+                        val h = StringBuilder()
+                        while (!h.endsWith("\r\n\r\n")) h.append(inp.read().toChar())
+                        val n = Regex("(?i)content-length: (\\d+)").find(h)!!.groupValues[1].toInt()
+                        sent += JSONObject(String(inp.readNBytes(n)))
+                        val out = reply.toByteArray()
+                        s.getOutputStream().write("HTTP/1.1 $status\r\nContent-Length: ${out.size}\r\nConnection: close\r\n\r\n".toByteArray() + out)
+                    }
+                }
+            }
+            call(OpenRouterClient("http://127.0.0.1:${srv.localPort}", retryDelayMs = 1))
+            srv.close()
+            t.join(5000)
+        }
+        return sent
+    }
+
+    private fun svar(text: String?, finish: String) = "200 OK" to JSONObject()
+        .put("choices", org.json.JSONArray().put(JSONObject().put("finish_reason", finish)
+            .put("message", JSONObject().put("content", text ?: JSONObject.NULL))))
+        .put("usage", JSONObject().put("cost", 0.01)).toString()
+
+    @Test
+    fun tomt_svar_blir_henta_paa_nytt_med_meir_plass() {
+        val sent = withServer(svar(null, "length"), svar("Heile teksten.", "stop")) {
+            val r = it.ask("k", KiModel.SONNET, "s", "u")
+            assertEquals("Heile teksten.", r.text)
+            assertEquals(0.02, r.costUsd!!, 1e-9)       // begge forsøka kostar
+        }
+        assertEquals(listOf(4000, 8000), sent.map { it.getInt("max_tokens") })
+        assertEquals("low", sent[0].getJSONObject("reasoning").getString("effort"))
+    }
+
+    @Test
+    fun avkutta_svar_sluttar_aldri_midt_i_ei_setning() {
+        withServer(svar("Flyet stig. Det er kaldt! Og så", "length"), svar("Flyet stig. Høgt der oppe", "length")) {
+            assertEquals("Flyet stig.", it.ask("k", KiModel.HAIKU, "s", "u").text)
+        }
+        assertEquals("Han er 4,5 gonger høgare.", OpenRouterClient.wholeSentences("Han er 4,5 gonger høgare. Ute er 1.5"))
+        assertEquals("", OpenRouterClient.wholeSentences("Berre ei halv"))
+    }
+
+    @Test
+    fun oppteken_teneste_blir_provd_paa_nytt_men_ikkje_feil_nokkel() {
+        assertEquals(2, withServer("503 Service Unavailable" to "{}", svar("Hei.", "stop")) {
+            assertEquals("Hei.", it.ask("k", KiModel.HAIKU, "s", "u").text)
+        }.size)
+        assertEquals(1, withServer("401 Unauthorized" to "{}", svar("Hei.", "stop")) {
+            assertThrows(KiException::class.java) { it.ask("k", KiModel.HAIKU, "s", "u") }
+        }.size)
+        // Modell som krev tenking
+        val sent = withServer("400 Bad Request" to """{"error":{"message":"Reasoning is mandatory"}}""", svar("Hei.", "stop")) {
+            assertEquals("Hei.", it.ask("k", KiModel.HAIKU, "s", "u").text)
+        }
+        assertFalse(sent[0].getJSONObject("reasoning").getBoolean("enabled"))
+        assertEquals("low", sent[1].getJSONObject("reasoning").getString("effort"))
+    }
+
+    @Test
     fun varigheit() {
         assertEquals("om lag 21 minutt", KiFacts.duration(21))
         assertEquals("om lag 2 timar", KiFacts.duration(118))
@@ -116,7 +194,7 @@ class KiTest {
 
     @Test
     fun tomt_svar_og_feil_gjev_forklaring() {
-        assertThrows(KiException::class.java) { OpenRouterClient.parse("""{"choices":[{"message":{"content":null}}]}""") }
+        assertTrue(OpenRouterClient.parse("""{"choices":[{"message":{"content":null},"finish_reason":"length"}]}""").cutOff)
         assertThrows(KiException::class.java) { OpenRouterClient.parse("<html>") }
         val e = assertThrows(KiException::class.java) { OpenRouterClient.parse("""{"error":{"code":402,"message":"x"}}""") }
         assertTrue("kreditt" in e.message!!)

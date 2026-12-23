@@ -11,25 +11,66 @@ import java.net.URL
 import java.net.URLEncoder
 
 /** Feil med ei forklaring som kan visast til brukaren. Nøkkelen er aldri med i teksten. */
-class KiException(message: String) : Exception(message)
+class KiException(
+    message: String,
+    /** true når det kan hjelpe å prøve ein gong til med det same. */
+    val temporary: Boolean = false,
+) : Exception(message)
 
 /** Spør ein språkmodell via openrouter.ai, med nøkkelen til brukaren. */
-class OpenRouterClient(private val base: String = "https://openrouter.ai/api/v1") {
+class OpenRouterClient(
+    private val base: String = "https://openrouter.ai/api/v1",
+    private val retryDelayMs: Long = 1000,
+) {
 
-    data class Reply(val text: String, val costUsd: Double?)
+    data class Reply(
+        val text: String, val costUsd: Double?,
+        /** true når modellen nådde taket på lengda, så teksten manglar slutten. */
+        val cutOff: Boolean = false,
+    )
 
-    /** Kallar nettet, så må køyrast utanfor hovudtråden. */
+    /**
+     * Kallar nettet, så må køyrast utanfor hovudtråden. Kjem svaret tomt eller avkutta,
+     * eller er tenesta oppteken, blir det prøvd éin gong til med betre plass.
+     */
     fun ask(key: String, model: KiModel, system: String, user: String): Reply {
+        var spent: Double? = null
+        var best = ""
+        var failure: KiException? = null
+        for (attempt in 0..1) {
+            if (failure != null) Thread.sleep(retryDelayMs)
+            try {
+                val r = askOnce(key, body(model, system, user, MAX_TOKENS * (attempt + 1), thinks = model.thinks || attempt > 0))
+                failure = null
+                r.costUsd?.let { spent = (spent ?: 0.0) + it }
+                if (!r.cutOff) return r.copy(costUsd = spent)
+                best = wholeSentences(r.text).ifEmpty { best }
+            } catch (e: KiException) {
+                failure = e
+                if (!e.temporary) break
+            }
+        }
+        // Heller litt kortare tekst enn ei halv setning
+        if (best.isNotEmpty()) return Reply(best, spent)
+        throw failure ?: KiException("KI-en svarte utan tekst. Prøv igjen.")
+    }
+
+    private fun askOnce(key: String, body: String): Reply {
         val conn = open("/chat/completions", key)
         try {
-            post(conn, body(model, system, user))
+            post(conn, body)
             val code = conn.responseCode
-            if (code != 200) throw KiException(errorText(code))
+            if (code != 200) {
+                // Nokre modellar krev tenking. Andre forsøket slår henne på.
+                val detail = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                val needsThinking = code == 400 && "reasoning" in detail.lowercase()
+                throw KiException(errorText(code), temporary = needsThinking || isTemporary(code))
+            }
             return parse(conn.inputStream.bufferedReader().use { it.readText() })
         } catch (e: SocketTimeoutException) {
             throw KiException("KI-en brukte for lang tid. Prøv igjen.")
         } catch (e: IOException) {
-            throw KiException("Fekk ikkje kontakt med OpenRouter. Er telefonen på nett?")
+            throw KiException("Fekk ikkje kontakt med OpenRouter. Er telefonen på nett?", temporary = true)
         } finally {
             conn.disconnect()
         }
@@ -106,9 +147,14 @@ class OpenRouterClient(private val base: String = "https://openrouter.ai/api/v1"
             Regex("rate=(\\d+)", RegexOption.IGNORE_CASE).find(contentType)?.groupValues?.get(1)?.toIntOrNull()
                 ?.takeIf { it in 8000..96000 } ?: 24000
 
-        fun body(model: KiModel, system: String, user: String): String = JSONObject()
+        /** Tak på lengda, medrekna tenkinga til modellen. Sjølve teksten er på 200–400. */
+        const val MAX_TOKENS = 4000
+
+        fun body(model: KiModel, system: String, user: String, maxTokens: Int = MAX_TOKENS, thinks: Boolean = model.thinks): String = JSONObject()
             .put("model", model.id)
-            .put("max_tokens", 1500)
+            .put("max_tokens", maxTokens)
+            // Same oppsett som KI-debatten på imstord.no
+            .put("reasoning", if (thinks) JSONObject().put("effort", "low").put("exclude", true) else JSONObject().put("enabled", false))
             .put("messages", JSONArray()
                 .put(JSONObject().put("role", "system").put("content", system))
                 .put(JSONObject().put("role", "user").put("content", user)))
@@ -116,17 +162,23 @@ class OpenRouterClient(private val base: String = "https://openrouter.ai/api/v1"
 
         fun parse(json: String): Reply {
             val root = try { JSONObject(json) } catch (e: org.json.JSONException) {
-                throw KiException("Fekk eit svar eg ikkje forstod. Prøv igjen.")
+                throw KiException("Fekk eit svar eg ikkje forstod. Prøv igjen.", temporary = true)
             }
             // OpenRouter kan melde feil i svaret sjølv om statuskoden er 200
-            root.optJSONObject("error")?.let { throw KiException(errorText(it.optInt("code"))) }
+            root.optJSONObject("error")?.let { val c = it.optInt("code"); throw KiException(errorText(c), isTemporary(c)) }
             val choice = root.optJSONArray("choices")?.optJSONObject(0)
             val content = choice?.optJSONObject("message")?.opt("content") as? String
             val text = content?.trim().orEmpty()
-            if (text.isEmpty()) throw KiException("KI-en svarte utan tekst. Prøv igjen.")
             val cost = (root.optJSONObject("usage")?.opt("cost") as? Number)?.toDouble()
-            return Reply(text, cost)
+            val stopped = choice?.optString("finish_reason")
+            return Reply(text, cost, cutOff = text.isEmpty() || stopped == "length" || stopped == "error")
         }
+
+        /** Kuttar bort ei halv setning på slutten. Tom tekst når det ikkje finst ei einaste heil setning. */
+        fun wholeSentences(text: String): String =
+            Regex("[.!?…][»\")]?(?=\\s|$)").findAll(text).lastOrNull()?.let { text.substring(0, it.range.last + 1) }.orEmpty()
+
+        private fun isTemporary(code: Int) = code == 408 || code == 429 || code in 500..599
 
         fun errorText(code: Int): String = when (code) {
             401 -> "Nøkkelen vart ikkje godteken. Sjekk han under tannhjulet → KI-innstillingar."

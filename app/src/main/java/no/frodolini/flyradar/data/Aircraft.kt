@@ -18,6 +18,8 @@ data class Aircraft(
     val squawk: String?,
     val lat: Double,
     val lon: Double,
+    /** Temperaturen ute i grader, når flyet sender nok data til at han kan reknast ut. */
+    val outsideTempC: Double? = null,
 ) {
     /** Det som blir vist som namn: kallesignal, registrering eller ICAO-kode. */
     val label: String get() = callsign ?: registration ?: hex.uppercase()
@@ -51,6 +53,7 @@ object AircraftParser {
                 squawk = o.str("squawk"),
                 lat = o.getDouble("lat"),
                 lon = o.getDouble("lon"),
+                outsideTempC = o.num("oat"),
             )
         }
         return out
