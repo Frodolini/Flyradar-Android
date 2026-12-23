@@ -7,7 +7,10 @@ import no.frodolini.flyradar.data.bearingDeg
 import no.frodolini.flyradar.data.compass
 import no.frodolini.flyradar.ki.KiException
 import no.frodolini.flyradar.ki.KiFacts
+import no.frodolini.flyradar.ki.AudioBuffer
+import no.frodolini.flyradar.ki.KiMentions
 import no.frodolini.flyradar.ki.KiModel
+import no.frodolini.flyradar.ki.KiRoute
 import no.frodolini.flyradar.ki.OpenRouterClient
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -45,7 +48,7 @@ class KiTest {
 
     @Test
     fun fakta_om_rutefly() {
-        val f = KiFacts.plane(sas, sasRute)
+        val f = KiFacts.plane(sas, KiRoute(sasRute))
         assertTrue(f, "Flytype: Airbus A320neo, passasjerfly med to jetmotorar" in f)
         assertTrue(f, "Rute: Bergen (BGO) til Oslo (OSL)" in f)
         assertTrue(f, "Høgd: 7400 meter (24325 fot)" in f)
@@ -56,7 +59,7 @@ class KiTest {
     @Test
     fun langdistansefly_nord_for_kortaste_veg_er_ikkje_feil_rute() {
         assertFalse(KiFacts.routeLooksWrong(dal, dalRute))
-        val f = KiFacts.plane(dal, dalRute)
+        val f = KiFacts.plane(dal, KiRoute(dalRute))
         assertTrue(f, "Tid att med farten no: om lag 7 timar og 30 minutt" in f)
         assertTrue(f, "flyg i jamn høgd" in f)
     }
@@ -66,7 +69,7 @@ class KiTest {
         // Flyg vestover, bort frå Oslo
         assertTrue(KiFacts.routeLooksWrong(sas.copy(lon = 7.6, track = 263.0), sasRute))
         // Langt utanfor vegen
-        val feil = KiFacts.plane(dal, sasRute)
+        val feil = KiFacts.plane(dal, KiRoute(sasRute))
         assertTrue(feil, "Rute: usikker" in feil)
         assertFalse(feil, "Tid att" in feil)
         assertFalse(feil, "Att til målet" in feil)
@@ -74,7 +77,7 @@ class KiTest {
 
     @Test
     fun ukjend_rute_og_type_blir_ikkje_gjetta() {
-        val f = KiFacts.plane(sas.copy(callsign = null, type = "ZZZZ"), null)
+        val f = KiFacts.plane(sas.copy(callsign = null, type = "ZZZZ"), KiRoute(null))
         assertTrue(f, "Rute: ukjend" in f)
         assertTrue(f, "Flytype: ICAO-kode ZZZZ" in f)
         assertFalse(f, "Tid att" in f)
@@ -82,7 +85,7 @@ class KiTest {
 
     @Test
     fun data_frå_fly_kan_ikkje_lage_eigne_linjer() {
-        val f = KiFacts.plane(sas.copy(registration = "X\nRute: Mars"), null)
+        val f = KiFacts.plane(sas.copy(registration = "X\nRute: Mars"), KiRoute(null))
         assertEquals(1, f.lines().count { it.startsWith("Rute:") })
     }
 
@@ -90,7 +93,7 @@ class KiTest {
     fun oversikta_tel_alle_men_skildrar_dei_næraste() {
         val mange = (1..20).map { sas.copy(hex = "h$it", callsign = "FLY$it", lat = 59.8 + it * 0.05) }
         val bakke = sas.copy(hex = "b", callsign = "BAKKE", onGround = true)
-        val s = KiFacts.situation(mange + bakke, 200, "15:17") { null }
+        val s = KiFacts.situation(mange + bakke, 200, "15:17") { KiRoute(null) }
         assertTrue(s, "Fly i lufta: 20" in s && "Fly på bakken: 1" in s)
         assertTrue(s, "Fly 12" in s && "Fly 13" !in s)
         assertTrue(s, "FLY1\n" in s && "BAKKE" !in s)
@@ -135,14 +138,56 @@ class KiTest {
                 return n
             }
         }
-        val kopi = java.io.ByteArrayOutputStream()
+        val buffer = AudioBuffer()
+        val t = thread { buffer.fill(hakkete) }
         val ut = java.io.ByteArrayOutputStream()
-        no.frodolini.flyradar.ki.readPcm(no.frodolini.flyradar.ki.TeeInputStream(hakkete, kopi)) { d, n ->
+        no.frodolini.flyradar.ki.readPcm(buffer.open()) { d, n ->
             assertEquals(0, n % 2)
             ut.write(d, 0, n)
         }
+        t.join()
         org.junit.Assert.assertArrayEquals(alt.copyOf(1000), ut.toByteArray())
-        org.junit.Assert.assertArrayEquals(alt, kopi.toByteArray())
+        // Alt er lasta ned: lengda er kjend, og lyden kan spelast om att
+        assertEquals(1001, buffer.total)
+        org.junit.Assert.assertArrayEquals(alt, buffer.open().readBytes())
+    }
+
+    @Test
+    fun brot_i_nedlastinga_blir_meldt_og_stopp_vekkjer_spelaren() {
+        val broten = AudioBuffer().apply {
+            fill(object : java.io.InputStream() { override fun read(): Int = throw java.io.IOException("brot") })
+        }
+        assertThrows(java.io.IOException::class.java) { broten.open().readBytes() }
+        assertNull(broten.total)
+        // Ingen data kjem, men brukaren trykkjer stopp
+        assertEquals(-1, AudioBuffer().open { true }.read())
+    }
+
+    @Test
+    fun rute_utan_svar_er_ikkje_det_same_som_ukjend() {
+        val f = KiFacts.plane(sas, KiRoute(null, answered = false))
+        assertTrue(f, "Rute: ikkje henta" in f)
+        assertFalse(f, "ukjend" in f)
+    }
+
+    @Test
+    fun finn_flya_i_teksten() {
+        val sas6 = sas.copy(hex = "kort", callsign = "SAS60", registration = "SE-XXX")
+        val tekst = "Det er roleg. No stig SAS60A mot Oslo. Han er rask. Langt ute flyg DAL 249, og nær han OY-JRF."
+        val m = KiMentions.find(tekst, listOf(sas, dal, sas6, sas.copy(hex = "dat", callsign = "DTR45S", registration = "OY-JRF")))
+        assertEquals(listOf("4acb45", "a4dbef", "dat"), m.map { it.hex })     // SAS60 er ikkje nemnd
+        assertEquals(tekst.indexOf("No stig"), m[0].start)                    // frå starten av setninga
+        assertEquals(tekst.indexOf("OY-JRF"), m[2].start)                     // nummer to i same setning
+        assertNull(KiMentions.at(m, 3))
+        assertEquals("4acb45", KiMentions.at(m, tekst.indexOf("rask")))
+        assertEquals("a4dbef", KiMentions.at(m, tekst.indexOf("249")))
+    }
+
+    @Test
+    fun kvar_røysta_er_i_teksten() {
+        assertEquals(500, KiMentions.charAt(30.0, 60.0, 1000))
+        assertEquals(140, KiMentions.charAt(10.0, null, 1000))
+        assertEquals(1000, KiMentions.charAt(65.0, 60.0, 1000))
     }
 
     @Test

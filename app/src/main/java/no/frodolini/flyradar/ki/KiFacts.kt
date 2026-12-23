@@ -10,6 +10,9 @@ import no.frodolini.flyradar.data.distanceKm
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+/** Ruta til eit fly, slik appen kjenner henne. [answered] er false når oppslaget ikkje gav svar. */
+data class KiRoute(val route: FlightRoute?, val answered: Boolean = true)
+
 /**
  * Lagar faktalista KI-en får. Arbeidsdelinga er: koden finn og reknar ut fakta,
  * KI-en formulerer. Difor står alt av avstand, tid og retning ferdig utrekna her.
@@ -72,12 +75,14 @@ object KiFacts {
     }
 
     /** Alt me veit om eitt fly. */
-    fun plane(a: Aircraft, route: FlightRoute?): String = lines(
+    fun plane(a: Aircraft, r: KiRoute): String = plane(a, r.route, r.answered)
+
+    private fun plane(a: Aircraft, route: FlightRoute?, answered: Boolean): String = lines(
         "Kallesignal" to (a.callsign ?: "manglar"),
         "Registrering" to a.registration,
         "Flytype" to typeText(a),
         "Flyselskap" to route?.airline,
-        "Rute" to routeText(a, route),
+        "Rute" to if (answered) routeText(a, route) else "ikkje henta",
         "Posisjon" to position(a.lat, a.lon),
         "Avstand frå Stord" to "${distanceKm(Stord.LAT, Stord.LON, a.lat, a.lon).roundToInt()} km",
         "Høgd" to altitudeText(a),
@@ -102,7 +107,7 @@ object KiFacts {
             .take(MAX_PLANES)
 
     /** Oversikt over alle flya innanfor radiusen. */
-    fun situation(all: List<Aircraft>, radiusKm: Int, clock: String, route: (Aircraft) -> FlightRoute?): String {
+    fun situation(all: List<Aircraft>, radiusKm: Int, clock: String, route: (Aircraft) -> KiRoute): String {
         val air = all.filter { !it.onGround }
         val chosen = picked(all)
         return buildString {

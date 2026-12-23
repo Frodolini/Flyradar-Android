@@ -114,7 +114,7 @@ fun rememberSpeechControl(panel: KiPanel, ki: KiState, actions: KiActions): Spee
 
 /** Den krympa utgåva av svaret: ei lita linje nedst, så du ser kartet medan røysta fortel. */
 @Composable
-fun KiBar(panel: KiPanel, speech: SpeechControl, onExpand: () -> Unit, onClose: () -> Unit) {
+fun KiBar(panel: KiPanel, speech: SpeechControl, about: String?, onExpand: () -> Unit, onClose: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
         shape = RoundedCornerShape(16.dp),
@@ -128,7 +128,7 @@ fun KiBar(panel: KiPanel, speech: SpeechControl, onExpand: () -> Unit, onClose: 
                     Text(
                         when (speech.state) {
                             KiSpeech.Loading -> "Hentar røyst …"
-                            KiSpeech.Playing -> "Les høgt …"
+                            KiSpeech.Playing -> about?.let { "Fortel om $it" } ?: "Les høgt …"
                             is KiSpeech.Failed -> speech.state.message
                             KiSpeech.Idle -> "Opplesinga er slutt"
                         },

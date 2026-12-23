@@ -6,9 +6,8 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
-import java.io.FilterInputStream
+import java.io.IOException
 import java.io.InputStream
-import java.io.OutputStream
 
 /**
  * Les rå 16-bits lyd og gjev han vidare i bitar. Nettet kan dele lyden midt i ei
@@ -28,11 +27,58 @@ fun readPcm(input: InputStream, onChunk: (ByteArray, Int) -> Unit) {
     }
 }
 
-/** Kopierer alt som blir lese til [copy], så lyden kan spelast om att utan å hentast på nytt. */
-class TeeInputStream(input: InputStream, private val copy: OutputStream) : FilterInputStream(input) {
-    override fun read(): Int = super.read().also { if (it >= 0) copy.write(it) }
-    override fun read(b: ByteArray, off: Int, len: Int): Int =
-        super.read(b, off, len).also { if (it > 0) copy.write(b, off, it) }
+/**
+ * Mellomlager for lyden. Nedlastinga fyller på i sin eigen fart, og spelaren les
+ * etter kvart. Når alt er lasta ned, er lengda kjend, og lyden kan spelast om att.
+ */
+class AudioBuffer {
+    private val lock = Object()
+    private var data = ByteArray(1 shl 16)
+    private var size = 0
+    private var done = false
+    private var error: IOException? = null
+
+    /** Tal byte når alt er lasta ned, elles null. */
+    val total: Int? get() = synchronized(lock) { if (done && error == null) size else null }
+
+    /** Les heile [input]. Feil blir gjevne vidare til den som spelar av. */
+    fun fill(input: InputStream) {
+        val buf = ByteArray(8192)
+        val failure = try {
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                synchronized(lock) {
+                    if (size + n > data.size) data = data.copyOf(maxOf(data.size * 2, size + n))
+                    buf.copyInto(data, size, 0, n)
+                    size += n
+                    lock.notifyAll()
+                }
+            }
+            null
+        } catch (e: IOException) {
+            e
+        }
+        synchronized(lock) { error = failure; done = true; lock.notifyAll() }
+    }
+
+    /** Les frå starten, og ventar når det ikkje er kome meir. Sluttar når [cancelled] blir sann. */
+    fun open(cancelled: () -> Boolean = { false }): InputStream = object : InputStream() {
+        private var pos = 0
+        override fun read(): Int {
+            val one = ByteArray(1)
+            return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xFF
+        }
+        override fun read(b: ByteArray, off: Int, len: Int): Int = synchronized(lock) {
+            while (pos >= size && !done && !cancelled()) lock.wait(200)
+            if (cancelled()) return -1
+            if (pos >= size) { error?.let { throw it }; return -1 }
+            val n = minOf(len, size - pos)
+            data.copyInto(b, off, pos, pos + n)
+            pos += n
+            n
+        }
+    }
 }
 
 /** Spelar av rå lyd medan han blir lasta ned. Eitt objekt per avspeling. */
@@ -46,6 +92,11 @@ class PcmPlayer(context: Context) {
     private var track: AudioTrack? = null
 
     @Volatile var stopped = false; private set
+
+    /** Sekund som er spelte så langt. */
+    val playedSec: Double get() = synchronized(lock) {
+        track?.let { t -> runCatching { t.playbackHeadPosition.toDouble() / t.sampleRate }.getOrNull() } ?: 0.0
+    }
 
     private class Stopped : RuntimeException()
 

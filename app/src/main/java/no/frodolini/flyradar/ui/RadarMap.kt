@@ -66,7 +66,7 @@ fun RadarMap(state: RadarState, onSelect: (Selection?) -> Unit, modifier: Modifi
 }
 
 /**
- * Laga på kartet, frå botn til topp: radiussirkel, spor, flyrute, Stord, båtar, fly.
+ * Laga på kartet, frå botn til topp: radiussirkel, spor, flyrute, Stord, båtar, KI-ringar, fly.
  * Kvart lag er ein eigen mappe (FolderOverlay), så rekkjefølgja alltid blir rett.
  */
 internal class MapLayers(map: MapView) {
@@ -76,16 +76,20 @@ internal class MapLayers(map: MapView) {
     private val routeLayer = FolderOverlay()
     private val homeLayer = FolderOverlay()
     private val boatLayer = FolderOverlay()
+    private val ringLayer = FolderOverlay()
     private val planeLayer = FolderOverlay()
 
     private val planes = HashMap<String, Marker>()
     private val boats = HashMap<Int, Marker>()
+    private val rings = HashMap<String, Marker>()
+    private val ringNormal by lazy { ring(46, 2.5f, 0) }
+    private val ringSpeaking by lazy { ring(64, 5f, 0x33) }
     private val trails = HashMap<String, Polyline>()
     private var circleKm = -1
     private var routeKey: String? = null
 
     init {
-        listOf(circleLayer, trailLayer, routeLayer, homeLayer, boatLayer, planeLayer).forEach { map.overlays.add(it) }
+        listOf(circleLayer, trailLayer, routeLayer, homeLayer, boatLayer, ringLayer, planeLayer).forEach { map.overlays.add(it) }
         homeLayer.add(Marker(map).apply {
             position = GeoPoint(Stord.LAT, Stord.LON)
             setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
@@ -106,6 +110,19 @@ internal class MapLayers(map: MapView) {
             val m = planes.getOrPut(hex) { newMarker(map, planeLayer) { onSelect(Selection.Plane(hex)) } }
             m.position = GeoPoint(a.lat, a.lon)
             m.icon = icons.plane(a, sel == Selection.Plane(hex))
+        }
+
+        // Ringar rundt flya KI-en fortel om. Den tjukke følgjer røysta.
+        val wantedRings = s.kiRings().filterKeys { it in wantedPlanes }
+        rings.keys.filter { it !in wantedRings }.forEach { ringLayer.remove(rings.remove(it)) }
+        for ((hex, speaking) in wantedRings) {
+            val a = wantedPlanes.getValue(hex)
+            val m = rings.getOrPut(hex) { newMarker(map, ringLayer) {}.apply {
+                    // Trykk går gjennom ringen, til flyet eller båten under
+                    setOnMarkerClickListener { _, _ -> false }
+                } }
+            m.position = GeoPoint(a.lat, a.lon)
+            m.icon = if (speaking) ringSpeaking else ringNormal
         }
 
         // Båtar
@@ -195,6 +212,14 @@ internal class MapLayers(map: MapView) {
         infoWindow = null
         setOnMarkerClickListener { _, _ -> onClick(); true }
         layer.add(this)
+    }
+
+    private fun ring(sizeDp: Int, strokeDp: Float, fillAlpha: Int) = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor((Palette.KI_RING and 0x00FFFFFF) or (fillAlpha shl 24))
+        setStroke((strokeDp * density).toInt(), Palette.KI_RING)
+        val px = (sizeDp * density).toInt()
+        setSize(px, px)
     }
 
     private fun dot(color: Int, sizeDp: Int) = GradientDrawable().apply {

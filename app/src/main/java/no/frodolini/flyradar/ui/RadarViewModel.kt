@@ -6,8 +6,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,7 +15,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import no.frodolini.flyradar.ais.AisStream
 import no.frodolini.flyradar.data.Aircraft
 import no.frodolini.flyradar.data.AircraftClient
@@ -27,21 +25,22 @@ import no.frodolini.flyradar.data.TrailBook
 import no.frodolini.flyradar.data.TrailPoint
 import no.frodolini.flyradar.data.Vessel
 import no.frodolini.flyradar.data.VesselStore
+import no.frodolini.flyradar.ki.AudioBuffer
 import no.frodolini.flyradar.ki.KiAnswer
 import no.frodolini.flyradar.ki.KiException
 import no.frodolini.flyradar.ki.KiFacts
+import no.frodolini.flyradar.ki.KiMention
+import no.frodolini.flyradar.ki.KiMentions
 import no.frodolini.flyradar.ki.KiModel
 import no.frodolini.flyradar.ki.KiPanel
 import no.frodolini.flyradar.ki.KiPrompt
+import no.frodolini.flyradar.ki.KiRoute
 import no.frodolini.flyradar.ki.KiSettings
 import no.frodolini.flyradar.ki.KiSpeech
 import no.frodolini.flyradar.ki.KiState
 import no.frodolini.flyradar.ki.KiVoice
 import no.frodolini.flyradar.ki.OpenRouterClient
 import no.frodolini.flyradar.ki.PcmPlayer
-import no.frodolini.flyradar.ki.TeeInputStream
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -101,7 +100,7 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
     private var player: PcmPlayer? = null
     /** Siste opplesing, så det er gratis å høyre same teksten om att. */
     private var lastAudio: Audio? = null
-    private class Audio(val voice: KiVoice, val text: String, val rate: Int, val pcm: ByteArray)
+    private class Audio(val voice: KiVoice, val text: String, val rate: Int, val buffer: AudioBuffer)
 
     private val _state = MutableStateFlow(
         RadarState(ki = KiState(hasKey = kiSettings.hasKey(), model = kiSettings.model, voice = kiSettings.voice))
@@ -154,7 +153,7 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
     fun select(sel: Selection?) {
         _state.update { it.copy(selection = sel) }
         if (sel is Selection.Plane) {
-            _state.value.aircraft.find { it.hex == sel.hex }?.callsign?.let(::lookupRoute)
+            _state.value.aircraft.find { it.hex == sel.hex }?.callsign?.let { routes.request(it) }
         }
     }
 
@@ -162,24 +161,16 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setShowMoored(on: Boolean) = _state.update { it.copy(showMoored = on) }
 
-    /** Hentar ruta for eit kallesignal, berre éin gong (mislukka oppslag blir prøvde på nytt). */
-    private fun lookupRoute(callsign: String) {
-        val prev = _state.value.routes[callsign]
-        if (prev != null && prev != RouteLookup.Failed) return
-        _state.update { it.copy(routes = it.routes + (callsign to RouteLookup.Loading)) }
-        viewModelScope.launch { fetchRoute(callsign) }
-    }
+    private val routes = RouteBook(
+        scope = viewModelScope,
+        fetch = { withContext(Dispatchers.IO) { routeClient.fetch(it) } },
+        onChange = { cs, r -> _state.update { it.copy(routes = it.routes + (cs to r)) } },
+    )
 
-    private suspend fun fetchRoute(callsign: String) {
-        val result = try {
-            withContext(Dispatchers.IO) { routeClient.fetch(callsign) }
-                ?.let { RouteLookup.Found(it) } ?: RouteLookup.Unknown
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            RouteLookup.Failed
-        }
-        _state.update { it.copy(routes = it.routes + (callsign to result)) }
+    /** Hentar rutene for dei næraste flya på førehand, så dei er klare når du spør KI-en. */
+    private fun prefetchRoutes() {
+        if (!_state.value.ki.hasKey) return
+        KiFacts.picked(_state.value.aircraft).mapNotNull { it.callsign }.filter(routes::isNew).forEach { routes.request(it) }
     }
 
     // --- KI ---
@@ -222,7 +213,8 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleSpeech() {
         val ki = _state.value.ki
         if (ki.speech == KiSpeech.Loading || ki.speech == KiSpeech.Playing) { stopSpeech(); return }
-        val text = (ki.panel?.answer as? KiAnswer.Done)?.text ?: return
+        val done = ki.panel?.answer as? KiAnswer.Done ?: return
+        val text = done.text
         val voice = ki.voice
         val voiceId = voice.id ?: return
         val p = PcmPlayer(getApplication())
@@ -235,16 +227,24 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) {
                     val saved = lastAudio?.takeIf { it.voice == voice && it.text == text }
                     if (saved != null) {
-                        p.play(ByteArrayInputStream(saved.pcm), saved.rate, onStart)
+                        followSpeech(p, saved, done.mentions)
+                        p.play(saved.buffer.open { p.stopped }, saved.rate, onStart)
                     } else {
                         val key = kiSettings.loadKey() ?: throw KiException(NO_KEY)
-                        kiClient.speak(key, voiceId, text).use { speech ->
-                            speech.generationId?.let { id -> launchCostLookup(key, id) }
-                            val copy = ByteArrayOutputStream()
-                            p.play(TeeInputStream(speech.input, copy), speech.rate, onStart)
-                            if (copy.size() == 0 && !p.stopped) throw KiException("Røysta gav tom lyd. Prøv igjen.")
-                            if (!p.stopped) lastAudio = Audio(voice, text, speech.rate, copy.toByteArray())
+                        val speech = kiClient.speak(key, voiceId, text)
+                        speech.generationId?.let { id -> launchCostLookup(key, id) }
+                        val audio = Audio(voice, text, speech.rate, AudioBuffer())
+                        coroutineScope {
+                            launch { audio.buffer.fill(speech.input) }
+                            try {
+                                followSpeech(p, audio, done.mentions)
+                                p.play(audio.buffer.open { p.stopped }, speech.rate, onStart)
+                            } finally {
+                                speech.close()      // stoppar nedlastinga viss ho enno er i gang
+                            }
                         }
+                        if (audio.buffer.total == 0) throw KiException("Røysta gav tom lyd. Prøv igjen.")
+                        if (audio.buffer.total != null) lastAudio = audio
                     }
                 }
                 KiSpeech.Idle
@@ -268,7 +268,22 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
         setSpeech(KiSpeech.Idle)
     }
 
-    private fun setSpeech(s: KiSpeech) = _state.update { it.copy(ki = it.ki.copy(speech = s)) }
+    private fun setSpeech(s: KiSpeech) = _state.update {
+        it.copy(ki = it.ki.copy(speech = s, speakingHex = if (s == KiSpeech.Playing) it.ki.speakingHex else null))
+    }
+
+    /** Finn ut kva fly røysta held på med, så rett ring kan lyse på kartet. */
+    private fun followSpeech(p: PcmPlayer, audio: Audio, mentions: List<KiMention>) {
+        viewModelScope.launch {
+            while (player === p) {
+                delay(300)
+                if (_state.value.ki.speech != KiSpeech.Playing || player !== p) continue
+                val total = audio.buffer.total?.let { it / 2.0 / audio.rate }
+                val hex = KiMentions.at(mentions, KiMentions.charAt(p.playedSec, total, audio.text.length))
+                if (hex != _state.value.ki.speakingHex) _state.update { it.copy(ki = it.ki.copy(speakingHex = hex)) }
+            }
+        }
+    }
 
     /** Prisen for lyd er ikkje klar med ein gong, så me spør nokre gonger. */
     private fun launchCostLookup(key: String, id: String) {
@@ -286,24 +301,24 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
     /** «Fortel om flyet» */
     fun explainPlane(hex: String) {
         val a = _state.value.aircraft.find { it.hex == hex } ?: return
-        askKi("plane:$hex", a.label) {
+        askKi("plane:$hex", a.label, mentions = { listOf(KiMention(hex, 0)) }) {
             ensureRoutes(listOf(a))
-            KiPrompt.plane(KiFacts.plane(a, foundRoute(a)))
+            KiPrompt.plane(KiFacts.plane(a, kiRoute(a)))
         }
     }
 
     /** «Kva skjer no?» */
     fun explainSituation() {
         val st = _state.value
-        askKi("situation:${st.radiusKm}", "Kva skjer no?") {
+        askKi("situation:${st.radiusKm}", "Kva skjer no?", mentions = { KiMentions.find(it, st.aircraft) }) {
             if (st.planeUpdated == null) throw KiException("Appen har ikkje fått flydata enno. Prøv igjen om litt.")
             ensureRoutes(KiFacts.picked(st.aircraft))
             val clock = SimpleDateFormat("HH:mm", Locale.ROOT).format(Date(st.planeUpdated))
-            KiPrompt.situation(KiFacts.situation(st.aircraft, st.radiusKm, clock, ::foundRoute))
+            KiPrompt.situation(KiFacts.situation(st.aircraft, st.radiusKm, clock, ::kiRoute))
         }
     }
 
-    private fun askKi(id: String, title: String, question: suspend () -> String) {
+    private fun askKi(id: String, title: String, mentions: (String) -> List<KiMention>, question: suspend () -> String) {
         // Eit nytt spørsmål kan kome medan det førre blir lese høgt
         kiJob?.cancel()
         stopSpeech()
@@ -322,7 +337,7 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
                     ?: throw KiException(NO_KEY)
                 val q = question()
                 val r = withContext(Dispatchers.IO) { kiClient.ask(key, model, KiPrompt.SYSTEM, q) }
-                KiAnswer.Done(r.text, model, r.costUsd).also { kiCache[cacheKey] = System.currentTimeMillis() to it }
+                KiAnswer.Done(r.text, model, r.costUsd, mentions(r.text)).also { kiCache[cacheKey] = System.currentTimeMillis() to it }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -334,18 +349,15 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun showKi(p: KiPanel) = _state.update { it.copy(ki = it.ki.copy(panel = p)) }
 
-    private fun foundRoute(a: Aircraft): FlightRoute? =
-        (a.callsign?.let { _state.value.routes[it] } as? RouteLookup.Found)?.route
-
-    /** Slår opp ruter som manglar, fire om gongen. Startar ikkje nye oppslag etter 8 sekund. */
-    private suspend fun ensureRoutes(planes: List<Aircraft>) {
-        withTimeoutOrNull(8000) {
-            planes.mapNotNull { it.callsign }.distinct()
-                .filter { cs -> _state.value.routes[cs].let { it !is RouteLookup.Found && it != RouteLookup.Unknown } }
-                .chunked(4)
-                .forEach { group -> group.map { async { fetchRoute(it) } }.awaitAll() }
-        }
+    private fun kiRoute(a: Aircraft): KiRoute = when (val r = a.callsign?.let { _state.value.routes[it] }) {
+        is RouteLookup.Found -> KiRoute(r.route)
+        RouteLookup.Unknown -> KiRoute(null)
+        // Utan kallesignal finst det ikkje noko å slå opp på
+        else -> KiRoute(null, answered = a.callsign == null)
     }
+
+    private suspend fun ensureRoutes(planes: List<Aircraft>) =
+        routes.await(planes.mapNotNull { it.callsign }, timeoutMs = 10_000)
 
     /** Oppdaterer spora med siste posisjonar. Kalla etter kvar oppdatering. */
     @Synchronized
@@ -379,6 +391,7 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
                     _state.update { it.copy(trails = updateTrails()) }
+                    prefetchRoutes()
                 } catch (e: Exception) {
                     _state.update { it.copy(planeError = e.message ?: "Nettverksfeil") }
                 }

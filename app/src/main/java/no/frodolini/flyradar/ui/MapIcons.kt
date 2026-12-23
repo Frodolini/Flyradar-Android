@@ -15,6 +15,9 @@ import kotlin.math.roundToInt
 
 /** Fargar, delte mellom kartet og forklaringa i appen. */
 object Palette {
+    /** Ring rundt fly KI-en fortel om. Skil seg frå alle høgdefargane. */
+    const val KI_RING: Int = 0xFFC2187A.toInt()
+
     fun altitude(a: Aircraft): Int = when {
         a.onGround || a.altitudeFt == null -> 0xFF8C959F.toInt()
         a.altitudeFt < 3000 -> 0xFF2EA043.toInt()

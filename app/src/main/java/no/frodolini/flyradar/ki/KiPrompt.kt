@@ -15,6 +15,8 @@ object KiPrompt {
         Reglar for fakta:
         - Alle tal, ruter, stader, tider og flyselskap skal komme frå lista FAKTA. Ikkje rekn ut eller gjett nye.
         - Er ruta «ukjend», sei at ruta ikkje er kjend. Ikkje gjett kvar flyet kjem frå eller skal.
+        - Er ruta «ikkje henta», fekk ikkje appen svar i tide. Då skal du ikkje seie at ruta er ukjend. Anten
+          let du vere å nemne ruta, eller så seier du at appen ikkje fekk henta henne.
         - Er ruta «usikker», sei at oppslaget kan vere feil.
         - Du kan bruke allmenn kunnskap om flytypen: kva slags fly det er, og kva han blir brukt til. Ikkje nemn
           tal om typen, og hopp over det du ikkje er sikker på.
@@ -29,5 +31,6 @@ object KiPrompt {
     fun situation(facts: String) =
         "Gje eit bilete av situasjonen i lufta på 6 til 9 setningar. Start med heilskapen, og fortel så om to til " +
             "fire fly som er interessante, til dømes det nærast Stord, eit langdistansefly eller eit helikopter. " +
-            "Nemn flytype og rute for desse. Ikkje rams opp alle.\n\nFAKTA\n$facts"
+            "Nemn kallesignal, flytype og rute for kvart av desse, og gjer deg ferdig med eitt fly før du går til det " +
+            "neste. Ikkje rams opp alle.\n\nFAKTA\n$facts"
 }

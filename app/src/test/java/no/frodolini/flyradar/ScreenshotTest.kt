@@ -298,6 +298,9 @@ class ScreenshotTest {
                 "p:4ac9e1" to pts(59.55, 5.78, 0.013, -0.015),
                 "b:257001000" to pts(59.73, 5.40, 0.0035, 0.0042),
             ),
+            ki = no.frodolini.flyradar.ki.KiState(speakingHex = "4ac9e1", panel = no.frodolini.flyradar.ki.KiPanel("",
+                no.frodolini.flyradar.ki.KiAnswer.Done("", no.frodolini.flyradar.ki.KiModel.SONNET, null,
+                    listOf(no.frodolini.flyradar.ki.KiMention("4ac9e1", 0), no.frodolini.flyradar.ki.KiMention("478a11", 5))))),
         )
         val layers = no.frodolini.flyradar.ui.MapLayers(map)
         layers.sync(map, no.frodolini.flyradar.ui.MapIcons(ctx), state) {}

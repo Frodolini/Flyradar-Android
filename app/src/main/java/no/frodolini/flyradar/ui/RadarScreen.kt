@@ -58,6 +58,7 @@ import no.frodolini.flyradar.data.VesselCategory
 import no.frodolini.flyradar.data.distanceKm
 import no.frodolini.flyradar.data.etaInstant
 import no.frodolini.flyradar.data.navStatusText
+import no.frodolini.flyradar.ki.KiAnswer
 import no.frodolini.flyradar.ui.theme.greenTopBarColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -74,6 +75,10 @@ fun RadarState.visibleVessels(): List<Vessel> =
         distanceKm(Stord.LAT, Stord.LON, it.lat, it.lon) <= radiusKm &&
             (showMoored || !it.isAtRest || selection == Selection.Boat(it.mmsi))
     }
+
+/** Flya som skal ha ring på kartet. Verdien er true for det røysta fortel om akkurat no. */
+fun RadarState.kiRings(): Map<String, Boolean> =
+    (ki.panel?.answer as? KiAnswer.Done)?.mentions.orEmpty().associate { it.hex to (it.hex == ki.speakingHex) }
 
 val RADIUS_VAL = listOf(25, 50, 100, 200)
 
@@ -119,6 +124,15 @@ fun RadarScreen(
             StatusLine(state, boats.size)
             Box(Modifier.fillMaxSize()) {
                 map(Modifier.fillMaxSize())
+                // Under korta, så dei ikkje blir dekte når skrifta er stor
+                Text(
+                    "© OpenStreetMap-bidragsytarar",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF333333),
+                    modifier = Modifier.align(Alignment.TopEnd)
+                        .background(Color(0xCCFFFFFF))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                )
                 val sel = state.selection
                 val card: (@Composable () -> Unit)? = when (sel) {
                     is Selection.Plane -> state.aircraft.find { it.hex == sel.hex }?.let { a -> {
@@ -136,7 +150,8 @@ fun RadarScreen(
                                 modifier = Modifier.weight(1f, fill = false))
                         }
                         if (kiBar != null && speech != null) {
-                            KiBar(kiBar, speech, onExpand = { ki.onMinimize(false) }, onClose = ki.onClose)
+                            val about = state.ki.speakingHex?.let { h -> state.aircraft.find { it.hex == h } }?.label
+                            KiBar(kiBar, speech, about, onExpand = { ki.onMinimize(false) }, onClose = ki.onClose)
                         }
                     }
                 } else if (state.showPlanes) {
@@ -145,14 +160,6 @@ fun RadarScreen(
                         modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(16.dp),
                     ) { Text("Kva skjer no?") }
                 }
-                Text(
-                    "© OpenStreetMap-bidragsytarar",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF333333),
-                    modifier = Modifier.align(Alignment.TopEnd)
-                        .background(Color(0xCCFFFFFF))
-                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                )
             }
         }
     }
@@ -379,6 +386,7 @@ private fun LegendDialog(onDismiss: () -> Unit) {
                     "Streken bak eit fly eller ein båt viser kvar det har vore sidan appen vart opna (opp til 20 minutt). " +
                         "Trykk på eit rutefly for å sjå heile ruta: heil strek frå avgangsflyplassen, stipla strek til målet. " +
                         "Ruta blir slått opp på kallesignalet, så ekstraflygingar kan få feil rute.\n\n" +
+                        "Rosa ring: fly KI-en fortel om. Den tjukke ringen følgjer røysta, og er omtrentleg.\n\n" +
                         "For båtar er destinasjon og forventa ankomst lagt inn av mannskapet, og kan vere forkorta eller gamle.",
                     style = MaterialTheme.typography.bodySmall,
                 )

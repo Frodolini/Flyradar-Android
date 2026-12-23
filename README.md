@@ -28,6 +28,7 @@ Kart over fly og båtar rundt Stord, i sanntid. Ingen konto, ingen nøkkel og in
 - **«Fortel om flyet»** på flykortet: ein språkmodell fortel om flytypen, posisjonen og ruta
 - **«Kva skjer no?»** på kartet: eit samla bilete av trafikken rundt Stord
 - **«Les høgt»** brukar Gemini 3.8 Flash TTS via OpenRouter, same talemodell som KI-debatten på imstord.no. Du kan velje mellom tre røyster, eller den gratis røysta i telefonen. Medan røysta les, krympar teksten til ei linje nedst, så du kan følgje med på kartet
+- **Rosa ringar** viser flya KI-en fortel om. Den tjukke ringen følgjer røysta (omtrentleg)
 - Krev din eigen nøkkel frå [OpenRouter](https://openrouter.ai/settings/keys), som du limer inn under tannhjulet → KI-innstillingar. Der vel du òg modell. Utan nøkkel verkar resten av appen som før
 - Nøkkelen blir lagra kryptert på telefonen, er ikkje med i sikkerheitskopien og blir berre send til OpenRouter
 
@@ -92,6 +93,8 @@ Ved ny versjon: auk `versionCode` (og `versionName`) i `app/build.gradle.kts`, b
 | `ki/OpenRouterClient.kt` | Spør modellen via OpenRouter, og forklarer feil |
 | `ki/KiSettings.kt` | Lagrar nøkkelen kryptert, og val av modell og røyst |
 | `ki/KiModel.kt` | Modellane du kan velje, og tilstanden til KI-delen |
+| `ki/KiMentions.kt` | Finn flya som er nemnde i svaret, til ringane på kartet |
+| `ui/RouteBook.kt` | Held styr på ruteoppslag, og prøver på nytt når dei feilar |
 | `ki/KiVoice.kt` | Røystene du kan velje, og regien til talemodellen |
 | `ki/PcmPlayer.kt` | Spelar av lyden medan han blir lasta ned |
 | `ki/Speaker.kt` | Røysta i telefonen |

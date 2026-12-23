@@ -19,6 +19,8 @@ data class KiState(
     /** true når svaret er krympa til ei linje, så kartet er fritt. */
     val minimized: Boolean = false,
     val speech: KiSpeech = KiSpeech.Idle,
+    /** Flyet røysta fortel om akkurat no (ICAO-koden). */
+    val speakingHex: String? = null,
     /** Prisen for opplesinga. Kjem nokre sekund etter lyden. */
     val voiceCostUsd: Double? = null,
 )
@@ -28,6 +30,10 @@ data class KiPanel(val title: String, val answer: KiAnswer)
 
 sealed interface KiAnswer {
     data object Loading : KiAnswer
-    data class Done(val text: String, val model: KiModel, val costUsd: Double?) : KiAnswer
+    data class Done(
+        val text: String, val model: KiModel, val costUsd: Double?,
+        /** Flya som er nemnde i teksten. Dei får ring på kartet. */
+        val mentions: List<KiMention> = emptyList(),
+    ) : KiAnswer
     data class Failed(val message: String) : KiAnswer
 }
