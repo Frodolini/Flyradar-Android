@@ -212,6 +212,48 @@ class ScreenshotTest {
         org.junit.Assert.assertEquals(1, les)
     }
 
+    /** Medan røysta les, er svaret krympa til ei linje, og kartet og flya kan brukast. */
+    @Test
+    fun ki_linje_medan_roysta_les() {
+        org.robolectric.RuntimeEnvironment.setFontScale(1.3f)
+        val panel = no.frodolini.flyradar.ki.KiPanel("Kva skjer no?", no.frodolini.flyradar.ki.KiAnswer.Done(
+            "Lang tekst som ikkje skal dekkje kartet.", no.frodolini.flyradar.ki.KiModel.SONNET, 0.0042))
+        val state = androidx.compose.runtime.mutableStateOf(RadarState(aircraft = fly, ki = no.frodolini.flyradar.ki.KiState(
+            hasKey = true, panel = panel, minimized = true, speech = no.frodolini.flyradar.ki.KiSpeech.Playing)))
+        val hendingar = mutableListOf<String>()
+        val ki = no.frodolini.flyradar.ui.KiActions(
+            onSpeak = { hendingar += "stopp" }, onMinimize = { hendingar += "krymp $it" }, onClose = { hendingar += "lukk" })
+        compose.setContent { FlyradarTheme { RadarScreen(state.value, {}, {}, {}, {}, ki = ki, map = { FakeMap(it) }) } }
+        compose.onNodeWithText("Lang tekst", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Les høgt …").assertExists()
+        lagre("11-ki-linje.png")
+        // Eit fly kan veljast samstundes, og linja er framleis å sjå
+        state.value = state.value.copy(selection = Selection.Plane("478f1d"))
+        compose.onNodeWithText("SAS928").assertExists()
+        lagre("12-ki-linje-og-flykort.png")
+        compose.onNodeWithText("Stopp").performClick()
+        compose.onNodeWithText("Vis teksten").performClick()
+        compose.onNode(androidx.compose.ui.test.hasContentDescription("Lukk svaret")).performClick()
+        compose.waitForIdle()
+        org.junit.Assert.assertEquals(listOf("stopp", "krymp false", "lukk"), hendingar)
+    }
+
+    /** Opnar du teksten medan røysta les, går du tilbake til kartet utan å stoppe henne. */
+    @Test
+    fun ki_tekst_medan_roysta_les() {
+        val panel = no.frodolini.flyradar.ki.KiPanel("Kva skjer no?", no.frodolini.flyradar.ki.KiAnswer.Done(
+            "Svaret.", no.frodolini.flyradar.ki.KiModel.SONNET, null))
+        val state = RadarState(aircraft = fly, ki = no.frodolini.flyradar.ki.KiState(
+            hasKey = true, panel = panel, speech = no.frodolini.flyradar.ki.KiSpeech.Playing))
+        var krympa: Boolean? = null
+        compose.setContent { FlyradarTheme { RadarScreen(state, {}, {}, {}, {},
+            ki = no.frodolini.flyradar.ui.KiActions(onMinimize = { krympa = it }), map = { FakeMap(it) }) } }
+        compose.onNodeWithText("Stopp").assertExists()
+        compose.onNodeWithText("Vis kartet").performClick()
+        compose.waitForIdle()
+        org.junit.Assert.assertEquals(true, krympa)
+    }
+
     @Test
     fun ikon_for_kartet() {
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()

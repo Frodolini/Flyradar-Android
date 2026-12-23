@@ -10,11 +10,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -34,6 +41,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -59,6 +67,7 @@ class KiActions(
     val onModel: (KiModel) -> Unit = {},
     val onVoice: (KiVoice) -> Unit = {},
     val onSpeak: () -> Unit = {},
+    val onMinimize: (Boolean) -> Unit = {},
 )
 
 /** Røysta i telefonen, berre laga når ho er vald. */
@@ -76,38 +85,80 @@ private fun rememberPhoneSpeaker(): Speaker {
     return speaker
 }
 
-/** Svaret frå KI-en, med knapp for å få det lese høgt. */
+/** Opplesinga slik skjermen ser henne, same kva røyst som er vald. */
+class SpeechControl(val state: KiSpeech, val available: Boolean, val onToggle: () -> Unit) {
+    val active: Boolean get() = state == KiSpeech.Loading || state == KiSpeech.Playing
+    val buttonText: String get() = when (state) {
+        KiSpeech.Loading -> "Avbryt"
+        KiSpeech.Playing -> "Stopp"
+        else -> "Les høgt"
+    }
+}
+
 @Composable
-fun KiAnswerDialog(panel: KiPanel, ki: KiState, onSpeak: () -> Unit, onDismiss: () -> Unit) {
-    val phone = if (ki.voice == KiVoice.PHONE) rememberPhoneSpeaker() else null
+fun rememberSpeechControl(panel: KiPanel, ki: KiState, actions: KiActions): SpeechControl {
+    val done = panel.answer as? KiAnswer.Done
+    if (ki.voice != KiVoice.PHONE) return SpeechControl(ki.speech, done != null, actions.onSpeak)
+    val phone = rememberPhoneSpeaker()
+    // Eit nytt svar skal ikkje kome medan det gamle blir lese
+    DisposableEffect(panel.answer) { onDispose { phone.stop() } }
+    return SpeechControl(
+        state = if (phone.speaking) KiSpeech.Playing else KiSpeech.Idle,
+        available = done != null && phone.ready,
+        onToggle = {
+            if (phone.speaking) phone.stop()
+            else if (done != null) { phone.speak(done.text); actions.onMinimize(true) }
+        },
+    )
+}
+
+/** Den krympa utgåva av svaret: ei lita linje nedst, så du ser kartet medan røysta fortel. */
+@Composable
+fun KiBar(panel: KiPanel, speech: SpeechControl, onExpand: () -> Unit, onClose: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
+    ) {
+        Column(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(panel.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val failed = speech.state as? KiSpeech.Failed
+                    Text(
+                        when (speech.state) {
+                            KiSpeech.Loading -> "Hentar røyst …"
+                            KiSpeech.Playing -> "Les høgt …"
+                            is KiSpeech.Failed -> speech.state.message
+                            KiSpeech.Idle -> "Opplesinga er slutt"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (failed != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = "Lukk svaret") }
+            }
+            Row {
+                if (speech.available) TextButton(onClick = speech.onToggle) { Text(speech.buttonText) }
+                TextButton(onClick = onExpand) { Text("Vis teksten") }
+            }
+        }
+    }
+}
+
+/** Heile svaret frå KI-en. Medan røysta les, går du tilbake til kartet utan at ho stoppar. */
+@Composable
+fun KiAnswerDialog(panel: KiPanel, ki: KiState, speech: SpeechControl, onMinimize: () -> Unit, onClose: () -> Unit) {
     val answer = panel.answer
     AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Lukk") } },
-        dismissButton = when {
-            answer !is KiAnswer.Done -> null
-            phone == null -> {
-                {
-                    TextButton(onClick = onSpeak) {
-                        Text(
-                            when (ki.speech) {
-                                KiSpeech.Loading -> "Avbryt"
-                                KiSpeech.Playing -> "Stopp"
-                                else -> "Les høgt"
-                            }
-                        )
-                    }
-                }
-            }
-            phone.ready -> {
-                {
-                    TextButton(onClick = { if (phone.speaking) phone.stop() else phone.speak(answer.text) }) {
-                        Text(if (phone.speaking) "Stopp" else "Les høgt")
-                    }
-                }
-            }
-            else -> null
+        onDismissRequest = if (speech.active) onMinimize else onClose,
+        confirmButton = {
+            if (speech.active) TextButton(onClick = onMinimize) { Text("Vis kartet") }
+            else TextButton(onClick = onClose) { Text("Lukk") }
         },
+        dismissButton = if (speech.available) {
+            { TextButton(onClick = speech.onToggle) { Text(speech.buttonText) } }
+        } else null,
         title = { Text(panel.title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -120,7 +171,7 @@ fun KiAnswerDialog(panel: KiPanel, ki: KiState, onSpeak: () -> Unit, onDismiss: 
                     is KiAnswer.Failed -> Text(answer.message, color = MaterialTheme.colorScheme.error)
                     is KiAnswer.Done -> {
                         SelectionContainer { Text(answer.text, style = MaterialTheme.typography.bodyLarge) }
-                        when (val s = ki.speech) {
+                        when (val s = speech.state) {
                             KiSpeech.Loading -> {
                                 Spacer(Modifier.height(8.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {

@@ -28,6 +28,7 @@ class MainActivity : ComponentActivity() {
             onModel = vm::setKiModel,
             onVoice = vm::setKiVoice,
             onSpeak = vm::toggleSpeech,
+            onMinimize = vm::setKiMinimized,
         )
     }
 

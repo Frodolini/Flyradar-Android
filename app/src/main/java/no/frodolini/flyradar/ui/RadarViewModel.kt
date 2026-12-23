@@ -212,8 +212,11 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
         kiJob?.cancel(); kiJob = null
         stopSpeech()
         costJob?.cancel(); costJob = null
-        _state.update { it.copy(ki = it.ki.copy(panel = null, voiceCostUsd = null)) }
+        _state.update { it.copy(ki = it.ki.copy(panel = null, minimized = false, voiceCostUsd = null)) }
     }
+
+    /** Krympar svaret til ei linje over kartet, eller opnar teksten igjen. */
+    fun setKiMinimized(on: Boolean) = _state.update { it.copy(ki = it.ki.copy(minimized = on)) }
 
     /** «Les høgt» med ei røyst frå OpenRouter, eller stopp viss ho alt les. */
     fun toggleSpeech() {
@@ -225,6 +228,7 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
         val p = PcmPlayer(getApplication())
         player = p
         setSpeech(KiSpeech.Loading)
+        setKiMinimized(true)
         speechJob = viewModelScope.launch {
             val onStart = { if (player === p && !p.stopped) setSpeech(KiSpeech.Playing) }
             val end = try {
@@ -300,7 +304,11 @@ class RadarViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun askKi(id: String, title: String, question: suspend () -> String) {
+        // Eit nytt spørsmål kan kome medan det førre blir lese høgt
         kiJob?.cancel()
+        stopSpeech()
+        costJob?.cancel(); costJob = null
+        _state.update { it.copy(ki = it.ki.copy(minimized = false, voiceCostUsd = null)) }
         val model = _state.value.ki.model
         val cacheKey = "${model.id}|$id"
         val now = System.currentTimeMillis()

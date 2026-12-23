@@ -27,7 +27,7 @@ Kart over fly og båtar rundt Stord, i sanntid. Ingen konto, ingen nøkkel og in
 
 - **«Fortel om flyet»** på flykortet: ein språkmodell fortel om flytypen, posisjonen og ruta
 - **«Kva skjer no?»** på kartet: eit samla bilete av trafikken rundt Stord
-- **«Les høgt»** brukar Gemini 3.8 Flash TTS via OpenRouter, same talemodell som KI-debatten på imstord.no. Du kan velje mellom tre røyster, eller den gratis røysta i telefonen
+- **«Les høgt»** brukar Gemini 3.8 Flash TTS via OpenRouter, same talemodell som KI-debatten på imstord.no. Du kan velje mellom tre røyster, eller den gratis røysta i telefonen. Medan røysta les, krympar teksten til ei linje nedst, så du kan følgje med på kartet
 - Krev din eigen nøkkel frå [OpenRouter](https://openrouter.ai/settings/keys), som du limer inn under tannhjulet → KI-innstillingar. Der vel du òg modell. Utan nøkkel verkar resten av appen som før
 - Nøkkelen blir lagra kryptert på telefonen, er ikkje med i sikkerheitskopien og blir berre send til OpenRouter
 

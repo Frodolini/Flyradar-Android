@@ -16,6 +16,8 @@ data class KiState(
     val model: KiModel = KiModel.SONNET,
     val voice: KiVoice = KiVoice.CHARON,
     val panel: KiPanel? = null,
+    /** true når svaret er krympa til ei linje, så kartet er fritt. */
+    val minimized: Boolean = false,
     val speech: KiSpeech = KiSpeech.Idle,
     /** Prisen for opplesinga. Kjem nokre sekund etter lyden. */
     val voiceCostUsd: Double? = null,

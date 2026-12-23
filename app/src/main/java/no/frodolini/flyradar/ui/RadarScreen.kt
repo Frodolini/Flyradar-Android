@@ -97,6 +97,8 @@ fun RadarScreen(
     // Utan nøkkel opnar KI-knappane innstillingane i staden
     val withKey: (() -> Unit) -> Unit = { action -> if (state.ki.hasKey) action() else showKiSettings = true }
     val boats = state.visibleVessels()
+    // Ligg her og ikkje i vindauget, så røysta held fram når teksten blir krympa
+    val speech = state.ki.panel?.let { rememberSpeechControl(it, state.ki, ki) }
 
     Scaffold(
         topBar = {
@@ -125,9 +127,18 @@ fun RadarScreen(
                     is Selection.Boat -> state.vessels.find { it.mmsi == sel.mmsi }?.let { v -> { BoatCard(v) } }
                     null -> null
                 }
-                if (card != null) {
-                    InfoCard(onClose = { onSelect(null) }, content = card,
-                        modifier = Modifier.align(Alignment.BottomCenter))
+                val kiBar = state.ki.panel?.takeIf { state.ki.minimized }
+                if (card != null || kiBar != null) {
+                    Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) {
+                        // Linja får alltid plass. Infokortet tek det som er att, og kan rullast.
+                        card?.let {
+                            InfoCard(onClose = { onSelect(null) }, content = it,
+                                modifier = Modifier.weight(1f, fill = false))
+                        }
+                        if (kiBar != null && speech != null) {
+                            KiBar(kiBar, speech, onExpand = { ki.onMinimize(false) }, onClose = ki.onClose)
+                        }
+                    }
                 } else if (state.showPlanes) {
                     ExtendedFloatingActionButton(
                         onClick = { withKey(ki.onSituation) },
@@ -149,7 +160,9 @@ fun RadarScreen(
     if (showLegend) LegendDialog(onDismiss = { showLegend = false })
     if (showAbout) AboutDialog(onDismiss = { showAbout = false })
     if (showKiSettings) KiSettingsDialog(state.ki, ki, onDismiss = { showKiSettings = false })
-    state.ki.panel?.let { KiAnswerDialog(it, state.ki, onSpeak = ki.onSpeak, onDismiss = ki.onClose) }
+    state.ki.panel?.takeIf { !state.ki.minimized && speech != null }?.let {
+        KiAnswerDialog(it, state.ki, speech!!, onMinimize = { ki.onMinimize(true) }, onClose = ki.onClose)
+    }
 }
 
 /** Tannhjulet i tittellinja: kva som skal visast, og radius. */
@@ -257,7 +270,7 @@ private fun StatusLine(state: RadarState, boatCount: Int) {
 @Composable
 private fun InfoCard(onClose: () -> Unit, content: @Composable () -> Unit, modifier: Modifier) {
     Card(
-        modifier = modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp),
+        modifier = modifier.fillMaxWidth().padding(12.dp),
         shape = RoundedCornerShape(16.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
     ) {
